@@ -25,6 +25,7 @@ use core::ffi::c_void;
 use core::slice;
 
 use crate::aead::{self, AEAD_KEY_LEN, AEAD_NONCE_LEN, AEAD_TAG_LEN};
+use crate::attachment;
 use crate::ed25519;
 use crate::error::{Error, E2EE_ERR_BUFFER_TOO_SMALL, E2EE_ERR_NULL_POINTER, E2EE_ERR_OK};
 // Only the native guard can report a caught panic; on wasm32-unknown-unknown
@@ -497,4 +498,156 @@ pub unsafe extern "C" fn e2ee_core_wipe(ptr: *mut u8, len: usize) {
         return;
     }
     ed25519::wipe(slice::from_raw_parts_mut(ptr, len));
+}
+
+// ---------------------------------------------------------------------------
+// Attachment container (AGENTS.md section 16).
+//
+// The container is the STREAM chunked AEAD of `crate::attachment`. The key is
+// supplied by the caller: the library never derives or stores it, and it never
+// appears in a status code or in an output buffer other than the key buffer the
+// caller asked for.
+// ---------------------------------------------------------------------------
+
+/// Generates a fresh attachment key and writes it into `out`.
+///
+/// `out_cap` must be at least 32. The caller owns the key: it must keep it out
+/// of the object storage, hand it to the recipient inside the end-to-end
+/// encrypted message body and wipe its buffer with `e2ee_core_wipe`.
+///
+/// # Safety
+///
+/// `out` must point to `out_cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_attachment_key_generate(out: *mut u8, out_cap: usize) -> i32 {
+    if out.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        if out_cap < attachment::ATTACHMENT_KEY_LEN {
+            return Err(Error::BufferTooSmall);
+        }
+        let mut key = attachment::generate_key()?;
+        core::ptr::copy_nonoverlapping(key.as_ptr(), out, key.len());
+        aead::wipe(&mut key[..]);
+        Ok(())
+    })
+}
+
+/// Encrypts `plaintext` into an attachment container in a caller-owned buffer.
+///
+/// On success `*out_len` receives the container length. When `out_cap` is too
+/// small the call returns `E2EE_ERR_BUFFER_TOO_SMALL` and writes the required
+/// length into `*out_len`, so a caller can size its buffer with a first call.
+///
+/// # Safety
+///
+/// Every non-null pointer must point to the stated number of readable (input)
+/// or writable (output) bytes, and `out_len` must be a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_attachment_seal(
+    key: *const u8,
+    key_len: usize,
+    aad: *const u8,
+    aad_len: usize,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    chunk_size: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        if key_len != attachment::ATTACHMENT_KEY_LEN {
+            return Err(Error::InvalidKeyLen(key_len));
+        }
+        let key = borrow(key, key_len)?;
+        let aad = borrow(aad, aad_len)?;
+        let plaintext = borrow(plaintext, plaintext_len)?;
+        attachment::validate_chunk_size(chunk_size)?;
+        let required =
+            attachment::sealed_len(plaintext.len(), chunk_size).ok_or(Error::LengthOverflow)?;
+        if out_cap < required {
+            *out_len = required;
+            return Err(Error::BufferTooSmall);
+        }
+
+        let mut key_arr = [0u8; attachment::ATTACHMENT_KEY_LEN];
+        key_arr.copy_from_slice(key);
+        let sealed = attachment::seal(&key_arr, aad, plaintext, chunk_size);
+        aead::wipe(&mut key_arr[..]);
+        let sealed = sealed?;
+
+        core::ptr::copy_nonoverlapping(sealed.as_ptr(), out, sealed.len());
+        *out_len = sealed.len();
+        Ok(())
+    })
+}
+
+/// Decrypts an attachment container into a caller-owned buffer.
+///
+/// On success `*out_len` receives the plaintext length. When `out_cap` is too
+/// small the call returns `E2EE_ERR_BUFFER_TOO_SMALL` and writes the required
+/// length into `*out_len`. On every other failure `out` is wiped up to the
+/// required length, so a partially decrypted attachment never survives a
+/// failed call.
+///
+/// # Safety
+///
+/// Every non-null pointer must point to the stated number of readable (input)
+/// or writable (output) bytes, and `out_len` must be a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_attachment_open(
+    key: *const u8,
+    key_len: usize,
+    aad: *const u8,
+    aad_len: usize,
+    ciphertext: *const u8,
+    ciphertext_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        if key_len != attachment::ATTACHMENT_KEY_LEN {
+            return Err(Error::InvalidKeyLen(key_len));
+        }
+        let key = borrow(key, key_len)?;
+        let aad = borrow(aad, aad_len)?;
+        let ciphertext = borrow(ciphertext, ciphertext_len)?;
+        let required = attachment::plaintext_len(ciphertext).ok_or(Error::InvalidFormat)?;
+        if out_cap < required {
+            *out_len = required;
+            return Err(Error::BufferTooSmall);
+        }
+
+        let mut key_arr = [0u8; attachment::ATTACHMENT_KEY_LEN];
+        key_arr.copy_from_slice(key);
+        let result = attachment::open(&key_arr, aad, ciphertext);
+        aead::wipe(&mut key_arr[..]);
+
+        match result {
+            Ok(mut plaintext) => {
+                let written = plaintext.len();
+                core::ptr::copy_nonoverlapping(plaintext.as_ptr(), out, written);
+                *out_len = written;
+                aead::wipe(&mut plaintext[..]);
+                Ok(())
+            }
+            Err(e) => {
+                let wipe_len = core::cmp::min(out_cap, required);
+                aead::wipe(slice::from_raw_parts_mut(out, wipe_len));
+                *out_len = 0;
+                Err(e)
+            }
+        }
+    })
 }

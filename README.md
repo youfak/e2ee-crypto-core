@@ -41,9 +41,28 @@ The toolchain is pinned in `rust-toolchain.toml` (1.98.0, with both targets).
 > `RUSTFLAGS` also changes the staticlib/rlib bytes, so it must be pinned for a
 > release. Measured evidence: `docs/reproducible-builds.md`.
 
+## Attachment container
+
+The attachment container of AGENTS.md section 16 is implemented in
+`src/attachment.rs`: STREAM (`aead::stream`, `StreamBE32`) over
+ChaCha20-Poly1305, behind `docs/attachment-format.md`. The upload path is not
+wired, because the attachment key has no end-to-end encrypted body to travel in
+yet (T3.2 / T3.3).
+
+```bash
+# behaviour, pinned vectors and C ABI tests
+cargo test
+
+# native and wasm32 agree on the container, both directions
+cargo build --release --target wasm32-unknown-unknown
+node probes/attachment-wasm/verify.mjs \
+  target/wasm32-unknown-unknown/release/e2ee_crypto_core.wasm
+cargo run --example attachment_interop -- <key hex> <aad> <container hex>
+```
+
 ## What is deliberately missing
 
-The key schedule, the ratchet, the group state, the session lifecycle, the
-attachment format and the backup format. Those belong to ADR 0002 (T1.4) and to
-the phases that follow. Adding them here before the protocol is chosen would be
-the "self-invented cryptography" that AGENTS.md section 8.2 forbids.
+The key schedule, the ratchet, the group state, the session lifecycle and the
+backup format. Those belong to ADR 0002 (T1.4) and to the phases that follow.
+Adding them here before the protocol is chosen would be the "self-invented
+cryptography" that AGENTS.md section 8.2 forbids.

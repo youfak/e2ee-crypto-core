@@ -25,6 +25,7 @@ changes. Adding a function does not change it.
 | Input pointers | Borrowed for the duration of the call only. The library keeps no reference. |
 | `e2ee_core_ed25519_*` | Output buffers are **caller-owned**; the library never allocates or frees them. A key lives inside the library until `e2ee_core_ed25519_key_release(handle)`. |
 | `e2ee_core_wipe(ptr, len)` | Overwrites a caller-owned buffer with zeros. It allocates and frees nothing. |
+| `e2ee_core_attachment_*` | Output buffers are **caller-owned**; the library never allocates or frees them. The attachment key is supplied and owned by the caller. |
 
 No function frees memory it did not allocate, and no function returns memory the
 host has to free on the AEAD path. This keeps the boundary free of
@@ -51,6 +52,8 @@ in a mixed Go/Rust process.
 | -13 | `E2EE_ERR_INVALID_SIGNATURE_LEN` | An Ed25519 signature is not 64 bytes |
 | -14 | `E2EE_ERR_SIGNATURE_INVALID` | The signature does not verify, or the public key is not a usable curve point |
 | -15 | `E2EE_ERR_REGISTRY_POISONED` | The key registry lock was poisoned by a previous panic |
+| -16 | `E2EE_ERR_INVALID_FORMAT` | An attachment container is malformed: wrong magic, unsupported version, truncated structure, or a framing that does not add up |
+| -17 | `E2EE_ERR_INVALID_CHUNK_SIZE` | A chunk size is outside the supported range |
 
 `E2EE_ERR_AEAD_FAILURE` deliberately covers both "tag mismatch" and "ciphertext
 shorter than the tag". Distinguishing them would tell an attacker how close a
@@ -109,6 +112,29 @@ all reported as `E2EE_ERR_SIGNATURE_INVALID`, so a forger learns nothing
 about how far it got. Only the two length errors are distinguished, because
 they describe the caller's own input rather than a verification result.
 
+## Attachment container (AGENTS.md section 16)
+
+The container is the STREAM chunked AEAD of `crate::attachment`, described in
+`docs/attachment-format.md`. The key is supplied by the caller: the library
+never derives or stores it, and it never appears in a status code or in an
+output buffer other than the key buffer the caller asked for.
+
+| Function | Meaning |
+|---|---|
+| `e2ee_core_attachment_key_generate(out, out_cap)` | Writes a fresh 32 byte key from the crate randomness source. |
+| `e2ee_core_attachment_seal(key, key_len, aad, aad_len, plaintext, plaintext_len, chunk_size, out, out_cap, out_len)` | Seals a container into a caller-owned buffer. |
+| `e2ee_core_attachment_open(key, key_len, aad, aad_len, ciphertext, ciphertext_len, out, out_cap, out_len)` | Opens a container into a caller-owned buffer. |
+
+When `out_cap` is too small, both calls return `E2EE_ERR_BUFFER_TOO_SMALL` and
+write the required length into `*out_len`, so a caller can size its buffer with
+a first call. On every other failure `open` wipes `min(out_cap, required)`
+bytes and reports `*out_len = 0`, so a partially decrypted attachment never
+survives a failed call.
+
+The container does not bind itself to a conversation, a sender or an attachment
+id: that binding is the caller's job, passed as associated data. An empty AAD
+is accepted and loses that binding.
+
 ## Guarantees
 
 1. **No secret in an error path.** No entry point logs, formats or returns key
@@ -153,5 +179,5 @@ concurrently on the same output buffer.
 
 The key schedule, the ratchet, the group state and the session lifecycle are out
 of scope here. They are decided by ADR 0002 (task T1.4) and implemented in
-later phases. The device identity keys of ADR 0004 are in scope and are
-described above.
+later phases. The device identity keys of ADR 0004 and the attachment container
+of AGENTS.md section 16 are in scope and are described above.

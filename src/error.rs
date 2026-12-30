@@ -38,6 +38,11 @@ pub const E2EE_ERR_INVALID_SIGNATURE_LEN: i32 = -13;
 pub const E2EE_ERR_SIGNATURE_INVALID: i32 = -14;
 /// The key registry lock was poisoned by a previous panic.
 pub const E2EE_ERR_REGISTRY_POISONED: i32 = -15;
+/// An attachment container is malformed: wrong magic, unsupported version,
+/// truncated structure or a framing that does not add up.
+pub const E2EE_ERR_INVALID_FORMAT: i32 = -16;
+/// A chunk size is outside the supported range.
+pub const E2EE_ERR_INVALID_CHUNK_SIZE: i32 = -17;
 
 /// Error type of the safe Rust API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +62,8 @@ pub enum Error {
     InvalidSignatureLen(usize),
     SignatureInvalid,
     RegistryPoisoned,
+    InvalidFormat,
+    InvalidChunkSize(usize),
 }
 
 impl Error {
@@ -78,6 +85,8 @@ impl Error {
             Error::InvalidSignatureLen(_) => E2EE_ERR_INVALID_SIGNATURE_LEN,
             Error::SignatureInvalid => E2EE_ERR_SIGNATURE_INVALID,
             Error::RegistryPoisoned => E2EE_ERR_REGISTRY_POISONED,
+            Error::InvalidFormat => E2EE_ERR_INVALID_FORMAT,
+            Error::InvalidChunkSize(_) => E2EE_ERR_INVALID_CHUNK_SIZE,
         }
     }
 }
@@ -101,6 +110,8 @@ impl fmt::Display for Error {
             Error::InvalidSignatureLen(n) => write!(f, "invalid signature length {n}"),
             Error::SignatureInvalid => f.write_str("signature verification failed"),
             Error::RegistryPoisoned => f.write_str("key registry poisoned"),
+            Error::InvalidFormat => f.write_str("invalid attachment format"),
+            Error::InvalidChunkSize(n) => write!(f, "invalid chunk size {n}"),
         }
     }
 }

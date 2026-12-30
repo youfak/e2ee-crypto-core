@@ -14,14 +14,21 @@
 //! [`ffi`] surface.
 
 pub mod aead;
+pub mod attachment;
 pub mod ed25519;
 pub mod error;
 pub mod ffi;
 pub mod rng;
 
 pub use aead::{open, seal, AEAD_KEY_LEN, AEAD_NONCE_LEN, AEAD_TAG_LEN};
+pub use attachment::{
+    ATTACHMENT_DEFAULT_CHUNK_SIZE, ATTACHMENT_FORMAT_VERSION, ATTACHMENT_HEADER_LEN,
+    ATTACHMENT_KEY_LEN, ATTACHMENT_MAX_CHUNK_SIZE, ATTACHMENT_MIN_CHUNK_SIZE, ATTACHMENT_TAG_LEN,
+};
 pub use ed25519::{ED25519_PUBLIC_KEY_LEN, ED25519_SEED_LEN, ED25519_SIGNATURE_LEN};
-pub use error::{Error, E2EE_ERR_AEAD_FAILURE, E2EE_ERR_OK};
+pub use error::{
+    Error, E2EE_ERR_AEAD_FAILURE, E2EE_ERR_INVALID_CHUNK_SIZE, E2EE_ERR_INVALID_FORMAT, E2EE_ERR_OK,
+};
 
 /// Semantic version of this crate, as reported through the C ABI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

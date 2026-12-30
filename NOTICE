@@ -52,6 +52,15 @@ signature, key derivation or hash of its own. ed25519-dalek became a
 production dependency when the device identity keys of ADR 0004 were added to
 the C ABI (task T2.4); before that it was a test-only dependency.
 
+The attachment container (AGENTS.md section 16) uses STREAM, the online
+authenticated encryption construction of Hoang, Kreymer and Rogaway
+(https://eprint.iacr.org/2015/189.pdf), as implemented by the `stream` feature
+of the `aead` crate over ChaCha20-Poly1305. `aead` therefore became a direct
+dependency of this crate (task T3.1); it was already part of the artifact as a
+dependency of chacha20poly1305, so the linked component set is unchanged. This
+crate implements no chunked AEAD of its own: src/attachment.rs defines only the
+container framing around that implementation.
+
 --------------------------------------------------------------------------------
 Build-time only components (proc-macro crates)
 

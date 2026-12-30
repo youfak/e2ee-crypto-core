@@ -37,6 +37,13 @@ crate-type = ["lib", "staticlib", "cdylib"]
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 zeroize = "1"
 
+# STREAM, the online authenticated encryption construction used for
+# attachments (AGENTS.md section 16). The `stream` feature adds no package to
+# the graph; `aead` was already present as a dependency of chacha20poly1305.
+# The chunked AEAD is this reviewed implementation, not a construction of our
+# own: src/attachment.rs only defines the container framing around it.
+aead = { version = "0.5", default-features = false, features = ["alloc", "stream"] }
+
 # Ed25519 (RFC 8032) for device identity material (ADR 0004).
 #
 # default-features = false keeps getrandom out of the graph: key generation
