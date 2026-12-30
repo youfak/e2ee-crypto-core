@@ -42,7 +42,7 @@ const PREFIX: [Kind; 8] = [
 
 /// Operation-specific tails in the exact order given by the signed-input spec
 /// (section 4). The tests assert both the length and the kind of every element.
-const DOMAINS: [(&str, &[Kind]); 7] = [
+const DOMAINS: [(&str, &[Kind]); 9] = [
     (
         "device.register",
         &[
@@ -110,6 +110,30 @@ const DOMAINS: [(&str, &[Kind]); 7] = [
     (
         "directory.checkpoint",
         &[Kind::Uint, Kind::Uint, Kind::Bytes, Kind::Text],
+    ),
+    (
+        "device.key-package",
+        &[
+            Kind::Text,
+            Kind::Text,
+            Kind::Text,
+            Kind::Text,
+            Kind::Bool,
+            Kind::Bytes,
+            Kind::Uint,
+        ],
+    ),
+    (
+        "device.key-package-fetch",
+        &[
+            Kind::Text,
+            Kind::Text,
+            Kind::Text,
+            Kind::Text,
+            Kind::Text,
+            Kind::Bool,
+            Kind::Uint,
+        ],
     ),
 ];
 
@@ -479,11 +503,11 @@ fn wasm_probe_vectors_match_canonical_vectors() {
     let vectors = load_vectors();
     assert_eq!(
         vectors.len(),
-        7,
+        9,
         "canonical vector count changed; the wasm probe must be updated"
     );
     assert!(
-        probe_src.contains("[(&str, &str, &str, &str); 7]"),
+        probe_src.contains("[(&str, &str, &str, &str); 9]"),
         "probe VECTORS declaration changed; update this guard"
     );
 

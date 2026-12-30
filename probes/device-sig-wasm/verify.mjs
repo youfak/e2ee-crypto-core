@@ -1,14 +1,14 @@
 // Instantiate the wasm32 build of probes/device-sig-wasm and compare its
-// 21-bit result with the native runner's output.
+// 27-bit result with the native runner's output.
 //
-// Expected (all 7 vectors pass all three check groups):
-//   verify bits 0..7   = 0x7f
-//   cbor   bits 7..14  = 0x7f << 7
-//   reject bits 14..21 = 0x7f << 14
-//   combined           = 0x1fffff
+// Expected (all 9 vectors pass all three check groups):
+//   verify bits 0..9   = 0x1ff
+//   cbor   bits 9..18  = 0x1ff << 9
+//   reject bits 18..27 = 0x1ff << 18
+//   combined           = 0x7ffffff
 import { readFile } from "node:fs/promises";
 
-const EXPECTED = 0x1fffff;
+const EXPECTED = 0x7ffffff;
 const wasmPath = process.argv[2] ?? "target/wasm32-unknown-unknown/release/device_sig_wasm_probe.wasm";
 const nativeMask = process.argv[3];
 
@@ -28,4 +28,4 @@ if (nativeMask !== undefined && Number.parseInt(nativeMask, 16) !== wasmMask) {
   console.error("native and wasm masks differ");
   process.exit(1);
 }
-console.log("native and wasm agree on all 7 vectors");
+console.log("native and wasm agree on all 9 vectors");

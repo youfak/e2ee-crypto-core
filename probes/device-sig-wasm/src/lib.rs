@@ -1,16 +1,16 @@
 //! Probe: does the wasm32 target agree with native on the device signature
-//! golden vectors? It embeds the same 7 vectors as
+//! golden vectors? It embeds the same 9 vectors as
 //! docs/protocol/device-signature-vectors.json and returns a bitmask so a JS
 //! host can compare the result with the native runner without any glue.
 //!
-//! Bits 0..7  : Ed25519 verification passed (ed25519-dalek, verify_strict).
-//! Bits 7..14 : signature input is canonical definite-length CBOR.
-//! Bits 14..21: tampered input / tampered signature / wrong key rejected.
+//! Bits 0..9  : Ed25519 verification passed (ed25519-dalek, verify_strict).
+//! Bits 9..18 : signature input is canonical definite-length CBOR.
+//! Bits 18..27: tampered input / tampered signature / wrong key rejected.
 
 use ciborium::Value;
 use ed25519_dalek::{Signature, VerifyingKey};
 
-const VECTORS: [(&str, &str, &str, &str); 7] = [
+const VECTORS: [(&str, &str, &str, &str); 9] = [
     (
         "device.authorize",
         "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
@@ -22,6 +22,18 @@ const VECTORS: [(&str, &str, &str, &str); 7] = [
         "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
         "8f746f70656e696d2e6465766963652e7369672e76316765643235353139766465766963652e6469726563746f72792d656e7472796874656e616e742d3166757365722d31646f702d311b0000018bcfe568001b0000018bcfe65260686465766963652d31582001010101010101010101010101010101010101010101010101010101010101015820020202020202020202020202020202020202020202020202020202020202020258200404040404040404040404040404040404040404040404040404040404040404182a5820030303030303030303030303030303030303030303030303030303030303030301",
         "780a5777d9a6bf5f205f337151d39febab1c5c4f609f67c0baed660ebe4540fb37443f8989f4083b8c551f9ac58962b2e1f2761843d744663fd095e5cbdf6905",
+    ),
+    (
+        "device.key-package",
+        "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "8f746f70656e696d2e6465766963652e7369672e76316765643235353139726465766963652e6b65792d7061636b6167656874656e616e742d3166757365722d31646f702d311b0000018bcfe568001b0000018bcfe65260686465766963652d31646b702d31667369676e616c697369676e616c2d7631f558200b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01",
+        "dab671e8fb8a2cb9d2a93e88a0ed9291d8f7c1f25556963587a9fbdc347744a9b4b0a8e089469fefff583e915ebed4359d08124f726118624e353e02a1e0df04",
+    ),
+    (
+        "device.key-package-fetch",
+        "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "8f746f70656e696d2e6465766963652e7369672e7631676564323535313978186465766963652e6b65792d7061636b6167652d66657463686874656e616e742d3166757365722d31646f702d311b0000018bcfe568001b0000018bcfe65260686465766963652d3166757365722d32686465766963652d32667369676e616c697369676e616c2d7631f501",
+        "fc79bc55b0b1cf8334fcd537b05a2ff088b25ae911d9f7bd643656e9790cfea69cdfdd26de41c2561b2655c1b013f1de72b1fc71a10ca28a78524eccc5cfb004",
     ),
     (
         "device.register",
@@ -95,7 +107,7 @@ fn is_canonical_cbor(input: &[u8]) -> bool {
     matches!(value, Value::Array(_))
 }
 
-/// Computes the 21-bit check mask described at the top of the file.
+/// Computes the 27-bit check mask described at the top of the file.
 pub fn run_checks() -> u32 {
     let unrelated = key_from_hex(UNRELATED_PUBLIC_KEY);
     let mut verify_bits = 0u32;
@@ -133,10 +145,10 @@ pub fn run_checks() -> u32 {
         }
     }
 
-    verify_bits | (cbor_bits << 7) | (reject_bits << 14)
+    verify_bits | (cbor_bits << 9) | (reject_bits << 18)
 }
 
-/// Raw WASM export; takes no arguments and returns the 21-bit mask.
+/// Raw WASM export; takes no arguments and returns the 27-bit mask.
 #[no_mangle]
 pub extern "C" fn run() -> u32 {
     run_checks()
