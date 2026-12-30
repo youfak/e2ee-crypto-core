@@ -43,6 +43,16 @@ zeroize = "1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.2"
 
+[dev-dependencies]
+# Test-only dependencies. They are used by integration tests and probes and
+# never enter the library artifact, the published dependency set or NOTICE.
+#   ed25519-dalek: mature RFC 8032 Ed25519 implementation (never hand-rolled).
+#   serde_json:    reads docs/protocol/device-signature-vectors.json.
+#   ciborium:      CBOR decoder used to inspect signature inputs structurally.
+ed25519-dalek = "2"
+serde_json = "1"
+ciborium = "0.2"
+
 [profile.release]
 panic = "abort"
 lto = true

@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "device-sig-wasm-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# ADR 0004 mandatory test 3: do native and wasm32 agree on Ed25519 verification
+# of the device signature golden vectors? This probe answers that and nothing
+# else. It is not part of e2ee-crypto-core.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["fast", "std", "zeroize"] }
+ciborium = { version = "0.2", default-features = false, features = ["std"] }
