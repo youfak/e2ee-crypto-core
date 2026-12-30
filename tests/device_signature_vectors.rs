@@ -25,6 +25,8 @@ enum Kind {
     Bytes,
     Uint,
     Bool,
+    UintArray,
+    OptionArray,
 }
 
 /// Shared prefix: version, algorithm, domain, tenant, user, operation,
@@ -42,7 +44,7 @@ const PREFIX: [Kind; 8] = [
 
 /// Operation-specific tails in the exact order given by the signed-input spec
 /// (section 4). The tests assert both the length and the kind of every element.
-const DOMAINS: [(&str, &[Kind]); 9] = [
+const DOMAINS: [(&str, &[Kind]); 10] = [
     (
         "device.register",
         &[
@@ -133,6 +135,22 @@ const DOMAINS: [(&str, &[Kind]); 9] = [
             Kind::Text,
             Kind::Bool,
             Kind::Uint,
+        ],
+    ),
+    (
+        "device.capability-report",
+        &[
+            Kind::Text,
+            Kind::Uint,
+            Kind::Uint,
+            Kind::Text,
+            Kind::Text,
+            Kind::Text,
+            Kind::Text,
+            Kind::Text,
+            Kind::UintArray,
+            Kind::OptionArray,
+            Kind::Bool,
         ],
     ),
 ];
@@ -284,7 +302,27 @@ fn kind_of(value: &Value) -> Kind {
         Value::Map(_) => panic!("map is forbidden in signature inputs"),
         Value::Tag(_, _) => panic!("tag is forbidden in signature inputs"),
         Value::Null => panic!("null is forbidden in signature inputs"),
-        Value::Array(_) => panic!("nested array is forbidden in signature inputs"),
+        Value::Array(items) => {
+            let all_uint = items
+                .iter()
+                .all(|item| matches!(item, Value::Integer(number) if i128::from(*number) >= 0));
+            let all_option = !items.is_empty()
+                && items.iter().all(|item| match item {
+                    Value::Array(pair) => {
+                        pair.len() == 2
+                            && matches!(&pair[0], Value::Text(_))
+                            && matches!(&pair[1], Value::Bool(_))
+                    }
+                    _ => false,
+                });
+            if !items.is_empty() && all_uint {
+                Kind::UintArray
+            } else if all_option {
+                Kind::OptionArray
+            } else {
+                panic!("unexpected nested array in signature input: {value:?}")
+            }
+        }
         _ => panic!("unexpected CBOR value in signature input"),
     }
 }
@@ -503,11 +541,11 @@ fn wasm_probe_vectors_match_canonical_vectors() {
     let vectors = load_vectors();
     assert_eq!(
         vectors.len(),
-        9,
+        10,
         "canonical vector count changed; the wasm probe must be updated"
     );
     assert!(
-        probe_src.contains("[(&str, &str, &str, &str); 9]"),
+        probe_src.contains("[(&str, &str, &str, &str); 10]"),
         "probe VECTORS declaration changed; update this guard"
     );
 
