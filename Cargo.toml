@@ -37,6 +37,17 @@ crate-type = ["lib", "staticlib", "cdylib"]
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 zeroize = "1"
 
+# Ed25519 (RFC 8032) for device identity material (ADR 0004).
+#
+# default-features = false keeps getrandom out of the graph: key generation
+# uses the explicit randomness source in src/rng.rs, which on wasm32 comes from
+# the host import instead of an ambient entropy source. The feature set is the
+# one the wasm probe already proved on both targets.
+#
+# This is a production dependency: it enters the build artifact, NOTICE and the
+# SBOM. It is never hand-rolled; no Ed25519 code exists in this crate.
+ed25519-dalek = { version = "2", default-features = false, features = ["fast", "std", "zeroize"] }
+
 # The native target reads randomness from the operating system. The wasm32
 # module must not: wasm32-unknown-unknown has no ambient entropy source, so the
 # host has to supply it through an imported function (see src/rng.rs).
@@ -46,10 +57,9 @@ getrandom = "0.2"
 [dev-dependencies]
 # Test-only dependencies. They are used by integration tests and probes and
 # never enter the library artifact, the published dependency set or NOTICE.
-#   ed25519-dalek: mature RFC 8032 Ed25519 implementation (never hand-rolled).
-#   serde_json:    reads docs/protocol/device-signature-vectors.json.
-#   ciborium:      CBOR decoder used to inspect signature inputs structurally.
-ed25519-dalek = "2"
+#   serde_json: reads docs/protocol/device-signature-vectors.json.
+#   ciborium:   CBOR decoder used to inspect signature inputs structurally.
+# ed25519-dalek is a normal dependency now, so the tests use it from there.
 serde_json = "1"
 ciborium = "0.2"
 

@@ -25,6 +25,7 @@ use core::ffi::c_void;
 use core::slice;
 
 use crate::aead::{self, AEAD_KEY_LEN, AEAD_NONCE_LEN, AEAD_TAG_LEN};
+use crate::ed25519;
 use crate::error::{Error, E2EE_ERR_BUFFER_TOO_SMALL, E2EE_ERR_NULL_POINTER, E2EE_ERR_OK};
 // Only the native guard can report a caught panic; on wasm32-unknown-unknown
 // unwinding is unavailable and a panic aborts the instance instead.
@@ -293,4 +294,207 @@ pub unsafe extern "C" fn e2ee_core_random_fill(out: *mut u8, out_len: usize) -> 
 #[no_mangle]
 pub extern "C" fn e2ee_core_null_handle() -> *mut c_void {
     core::ptr::null_mut()
+}
+
+// ---------------------------------------------------------------------------
+// Ed25519 device identity keys (ADR 0004).
+//
+// Private material never crosses this boundary. A key is addressed by an
+// opaque handle: a positive integer that is never reused, so a released handle
+// can never address a later key. The only way to obtain the secret seed is
+// `e2ee_core_ed25519_export_seed`, which exists for the secure storage adapter
+// alone; the caller must place the bytes into protected storage and wipe its
+// buffer with `e2ee_core_wipe` immediately.
+//
+// Handles are integers rather than pointers on purpose: a stale pointer would
+// be a use-after-free, while a stale handle is an ordinary error
+// (`E2EE_ERR_INVALID_HANDLE`).
+// ---------------------------------------------------------------------------
+
+/// Generates a new Ed25519 key and writes its handle into `out_handle`.
+///
+/// The key is generated from the crate randomness source: the operating system
+/// CSPRNG on native targets and the host import on
+/// `wasm32-unknown-unknown`. There is no weaker fallback.
+///
+/// # Safety
+///
+/// `out_handle` must be a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_ed25519_keygen(out_handle: *mut u64) -> i32 {
+    if out_handle.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        let handle = ed25519::generate()?;
+        *out_handle = handle;
+        Ok(())
+    })
+}
+
+/// Restores a key from a 32 byte secret seed and writes its handle into
+/// `out_handle`.
+///
+/// The seed is copied into the key and is not retained by the library.
+///
+/// # Safety
+///
+/// `seed` must point to `seed_len` readable bytes and `out_handle` must be a
+/// valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_ed25519_key_from_seed(
+    seed: *const u8,
+    seed_len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    if out_handle.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        let seed = borrow(seed, seed_len)?;
+        let handle = ed25519::from_seed(seed)?;
+        *out_handle = handle;
+        Ok(())
+    })
+}
+
+/// Writes the public key of `handle` into `out`.
+///
+/// On success `*out_len` receives 32. Nothing is written on failure.
+///
+/// # Safety
+///
+/// `out` must point to `out_cap` writable bytes and `out_len` must be a valid
+/// writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_ed25519_public_key(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let written = ed25519::public_key(handle, slice::from_raw_parts_mut(out, out_cap))?;
+        *out_len = written;
+        Ok(())
+    })
+}
+
+/// Signs `message` with `handle` and writes the signature into `out`.
+///
+/// On success `*out_len` receives 64. Nothing is written on failure.
+///
+/// # Safety
+///
+/// `message` must point to `message_len` readable bytes, `out` must point to
+/// `out_cap` writable bytes and `out_len` must be a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_ed25519_sign(
+    handle: u64,
+    message: *const u8,
+    message_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let message = borrow(message, message_len)?;
+        let written = ed25519::sign(handle, message, slice::from_raw_parts_mut(out, out_cap))?;
+        *out_len = written;
+        Ok(())
+    })
+}
+
+/// Writes the secret seed of `handle` into `out`.
+///
+/// This is the only entry point that returns private material. It exists for
+/// the secure storage adapter alone: the caller must hand the bytes to
+/// protected storage and wipe its buffer with `e2ee_core_wipe` before
+/// returning. No application layer may keep them.
+///
+/// # Safety
+///
+/// `out` must point to `out_cap` writable bytes and `out_len` must be a valid
+/// writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_ed25519_export_seed(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let written = ed25519::export_seed(handle, slice::from_raw_parts_mut(out, out_cap))?;
+        *out_len = written;
+        Ok(())
+    })
+}
+
+/// Releases `handle` and zeroizes the key.
+///
+/// An unknown or already released handle returns
+/// `E2EE_ERR_INVALID_HANDLE`; nothing is dereferenced. The host owns the
+/// ordering: it must not release a handle while another call is using it.
+#[no_mangle]
+pub extern "C" fn e2ee_core_ed25519_key_release(handle: u64) -> i32 {
+    guard(|| ed25519::release(handle))
+}
+
+/// Verifies an Ed25519 signature.
+///
+/// A malformed public key length, a malformed signature length and a signature
+/// that does not verify are reported as distinct codes for the length errors
+/// and as `E2EE_ERR_SIGNATURE_INVALID` for every verification failure. A
+/// public key that is not a valid curve point is reported as
+/// `E2EE_ERR_SIGNATURE_INVALID` as well, so a forger learns nothing about how
+/// far it got.
+///
+/// # Safety
+///
+/// Every non-null pointer must point to the stated number of readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_ed25519_verify(
+    public_key: *const u8,
+    public_key_len: usize,
+    message: *const u8,
+    message_len: usize,
+    signature: *const u8,
+    signature_len: usize,
+) -> i32 {
+    guard(|| {
+        let public_key = borrow(public_key, public_key_len)?;
+        let message = borrow(message, message_len)?;
+        let signature = borrow(signature, signature_len)?;
+        ed25519::verify(public_key, message, signature)
+    })
+}
+
+/// Overwrites a caller-owned buffer with zeros.
+///
+/// The write is the same `zeroize` write used for key material, so the
+/// compiler may not elide it. It is meant for buffers that held a seed or a
+/// plaintext and must not survive the call. A null pointer or a zero length is
+/// ignored, exactly like `e2ee_core_dealloc`.
+///
+/// # Safety
+///
+/// `ptr` must point to `len` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_wipe(ptr: *mut u8, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    ed25519::wipe(slice::from_raw_parts_mut(ptr, len));
 }

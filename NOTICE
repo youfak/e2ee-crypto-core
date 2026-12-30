@@ -16,37 +16,74 @@ CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 
 --------------------------------------------------------------------------------
-Third-party components that enter the build artifact
+Third-party components that enter the linked artifact
 
-Resolved with cargo tree -e normal against the committed Cargo.lock. All of them
-are permissively licensed; no copyleft or weak-copyleft component is part of the
-artifact. License identifiers are taken from the crates' own metadata.
+Resolved with `cargo tree -e normal` against the committed Cargo.lock, minus
+the proc-macro crates listed in the next section. All of them are permissively
+licensed; no copyleft or weak-copyleft component is part of the artifact.
+License identifiers are taken from the crates' own metadata.
 
 aead 0.5.2 — MIT OR Apache-2.0
+block-buffer 0.10.4 — MIT OR Apache-2.0
 cfg-if 1.0.5 — MIT OR Apache-2.0
 chacha20 0.9.1 — Apache-2.0 OR MIT
 chacha20poly1305 0.10.1 — Apache-2.0 OR MIT
 cipher 0.4.4 — MIT OR Apache-2.0
 cpufeatures 0.2.17 — MIT OR Apache-2.0
 crypto-common 0.1.7 — MIT OR Apache-2.0
+curve25519-dalek 4.1.4 — BSD-3-Clause
+digest 0.10.7 — MIT OR Apache-2.0
+ed25519 2.2.3 — Apache-2.0 OR MIT
+ed25519-dalek 2.2.0 — BSD-3-Clause
 generic-array 0.14.7 — MIT
 getrandom 0.2.17 — MIT OR Apache-2.0
 inout 0.1.4 — MIT OR Apache-2.0
 opaque-debug 0.3.1 — MIT OR Apache-2.0
 poly1305 0.8.0 — Apache-2.0 OR MIT
+sha2 0.10.9 — MIT OR Apache-2.0
+signature 2.2.0 — Apache-2.0 OR MIT
 subtle 2.6.1 — BSD-3-Clause
 typenum 1.20.1 — MIT OR Apache-2.0
 universal-hash 0.5.1 — MIT OR Apache-2.0
 zeroize 1.9.2 — Apache-2.0 OR MIT
+
+Ed25519 (RFC 8032) is provided by ed25519-dalek; this crate implements no
+signature, key derivation or hash of its own. ed25519-dalek became a
+production dependency when the device identity keys of ADR 0004 were added to
+the C ABI (task T2.4); before that it was a test-only dependency.
+
+--------------------------------------------------------------------------------
+Build-time only components (proc-macro crates)
+
+These crates are compiled into host libraries that rustc loads while building
+this crate. They are NOT linked into the static library, the cdylib or the
+wasm32 module, and they are not part of any distributed artifact. They are
+listed because they participate in the build and because `cargo tree -e normal`
+reports them.
+
+curve25519-dalek-derive 0.1.1 — MIT/Apache-2.0
+proc-macro2 1.0.113 — MIT OR Apache-2.0
+quote 1.0.47 — MIT OR Apache-2.0
+syn 2.0.119 — MIT OR Apache-2.0
+unicode-ident 1.0.27 — (MIT OR Apache-2.0) AND Unicode-3.0
 
 --------------------------------------------------------------------------------
 Notes
 
 - Build-only and development-only dependencies, and optional dependencies that
   are not activated, are not listed here because they do not enter the artifact.
+  `cargo tree -e all` additionally reports the build dependencies
+  `rustc_version 0.4.1` and `version_check 0.9.5`, and the test-only
+  dependencies `serde_json` and `ciborium`; none of them is linked into the
+  artifact.
 - The candidate library probes under probes/ are feasibility experiments. Their
   dependency graphs are NOT part of this crate's artifact and are not listed
   here; see the RESULT.md / INVESTIGATION.md files inside each probe directory.
+- The license identifier of curve25519-dalek-derive is declared as
+  "MIT/Apache-2.0". The slash form is ambiguous between OR and AND, so it is
+  reproduced as declared and is deliberately not rewritten to an SPDX
+  expression; a distribution must resolve it against the crate's own license
+  files.
 - This file lists components and license identifiers. It does not reproduce the
   full license texts; a distribution that bundles this crate must include the
   license texts required by the licenses above.

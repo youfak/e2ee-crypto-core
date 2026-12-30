@@ -23,6 +23,8 @@ changes. Adding a function does not change it.
 | `e2ee_core_alloc(len)` | Returns a buffer the caller owns. Release with `e2ee_core_dealloc(ptr, len)` using the **same** `len`. A zero length returns a non-null dangling pointer that `dealloc` accepts. |
 | `e2ee_core_aead_seal` / `e2ee_core_aead_open` | Output buffers are **caller-owned**. The library never allocates for them and never frees them. |
 | Input pointers | Borrowed for the duration of the call only. The library keeps no reference. |
+| `e2ee_core_ed25519_*` | Output buffers are **caller-owned**; the library never allocates or frees them. A key lives inside the library until `e2ee_core_ed25519_key_release(handle)`. |
+| `e2ee_core_wipe(ptr, len)` | Overwrites a caller-owned buffer with zeros. It allocates and frees nothing. |
 
 No function frees memory it did not allocate, and no function returns memory the
 host has to free on the AEAD path. This keeps the boundary free of
@@ -43,10 +45,69 @@ in a mixed Go/Rust process.
 | -7 | `E2EE_ERR_PANIC` | A panic was caught at the boundary |
 | -8 | `E2EE_ERR_ABI_MISMATCH` | Host and library disagree about the ABI version |
 | -9 | `E2EE_ERR_LENGTH_OVERFLOW` | A length does not fit the address space |
+| -10 | `E2EE_ERR_INVALID_HANDLE` | A key handle is unknown or was already released |
+| -11 | `E2EE_ERR_INVALID_SEED_LEN` | A secret seed is not 32 bytes |
+| -12 | `E2EE_ERR_INVALID_PUBLIC_KEY_LEN` | An Ed25519 public key is not 32 bytes |
+| -13 | `E2EE_ERR_INVALID_SIGNATURE_LEN` | An Ed25519 signature is not 64 bytes |
+| -14 | `E2EE_ERR_SIGNATURE_INVALID` | The signature does not verify, or the public key is not a usable curve point |
+| -15 | `E2EE_ERR_REGISTRY_POISONED` | The key registry lock was poisoned by a previous panic |
 
 `E2EE_ERR_AEAD_FAILURE` deliberately covers both "tag mismatch" and "ciphertext
 shorter than the tag". Distinguishing them would tell an attacker how close a
 forgery attempt was.
+
+## Ed25519 device identity keys (ADR 0004)
+
+The crate owns the device identity cryptography of ADR 0004. Ed25519 itself is
+`ed25519-dalek` (BSD-3-Clause); no signature, key derivation or hash is
+implemented here.
+
+Private material never crosses this boundary. A key is addressed by an opaque
+handle, which is a positive integer that is never reused.
+
+| Function | Meaning |
+|---|---|
+| `e2ee_core_ed25519_keygen(out_handle)` | Generates a key from the crate randomness source and writes its handle. |
+| `e2ee_core_ed25519_key_from_seed(seed, seed_len, out_handle)` | Restores a key from a 32 byte secret seed. The seed is copied and is not retained. |
+| `e2ee_core_ed25519_public_key(handle, out, out_cap, out_len)` | Writes the 32 byte public key. |
+| `e2ee_core_ed25519_sign(handle, message, message_len, out, out_cap, out_len)` | Writes the 64 byte signature. |
+| `e2ee_core_ed25519_export_seed(handle, out, out_cap, out_len)` | Writes the 32 byte secret seed. Secure storage adapter only. |
+| `e2ee_core_ed25519_key_release(handle)` | Releases the key and zeroizes it. |
+| `e2ee_core_ed25519_verify(public_key, public_key_len, message, message_len, signature, signature_len)` | Verifies a signature. |
+| `e2ee_core_wipe(ptr, len)` | Overwrites a caller-owned buffer with zeros. |
+
+### Handle rules
+
+1. A handle starts at 1 and is never reused, so a released handle can never
+   address a later key. Handles are integers rather than pointers on purpose: a
+   stale pointer would be a use-after-free, while a stale handle is an ordinary
+   `E2EE_ERR_INVALID_HANDLE`.
+2. An unknown or already released handle returns `E2EE_ERR_INVALID_HANDLE` and
+   never dereferences anything. A failed call writes nothing into the output
+   buffer and reports `*out_len = 0`.
+3. `public_key`, `sign` and `export_seed` take a read lock, so several
+   callers may use one handle concurrently. `key_release` takes the write
+   lock, removes the key and drops it, which zeroizes the secret.
+4. The host owns the ordering: it must not release a handle while another call
+   is using it. The registry cannot detect that race.
+5. Releasing a key is the only way to destroy it. A host that leaks handles
+   keeps private material alive in the library's memory.
+
+### Seeds
+
+`e2ee_core_ed25519_export_seed` is the only entry point that returns private
+material. It exists for the secure storage adapter alone: the caller must hand
+the bytes to protected storage and wipe its buffer with `e2ee_core_wipe`
+before returning. No application layer may keep a seed, and no entry point
+logs, formats or persists one.
+
+### Verification
+
+Verification uses `verify_strict`. A public key that is not a usable curve
+point, a signature that does not verify and a signature made by another key are
+all reported as `E2EE_ERR_SIGNATURE_INVALID`, so a forger learns nothing
+about how far it got. Only the two length errors are distinguished, because
+they describe the caller's own input rather than a verification result.
 
 ## Guarantees
 
@@ -92,4 +153,5 @@ concurrently on the same output buffer.
 
 The key schedule, the ratchet, the group state and the session lifecycle are out
 of scope here. They are decided by ADR 0002 (task T1.4) and implemented in
-later phases.
+later phases. The device identity keys of ADR 0004 are in scope and are
+described above.

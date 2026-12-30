@@ -26,6 +26,18 @@ pub const E2EE_ERR_PANIC: i32 = -7;
 pub const E2EE_ERR_ABI_MISMATCH: i32 = -8;
 /// The length of an input does not fit in the platform's address space.
 pub const E2EE_ERR_LENGTH_OVERFLOW: i32 = -9;
+/// A key handle is unknown or was already released.
+pub const E2EE_ERR_INVALID_HANDLE: i32 = -10;
+/// A secret seed is not 32 bytes.
+pub const E2EE_ERR_INVALID_SEED_LEN: i32 = -11;
+/// An Ed25519 public key is not 32 bytes.
+pub const E2EE_ERR_INVALID_PUBLIC_KEY_LEN: i32 = -12;
+/// An Ed25519 signature is not 64 bytes.
+pub const E2EE_ERR_INVALID_SIGNATURE_LEN: i32 = -13;
+/// The signature does not verify, or the public key is not a valid point.
+pub const E2EE_ERR_SIGNATURE_INVALID: i32 = -14;
+/// The key registry lock was poisoned by a previous panic.
+pub const E2EE_ERR_REGISTRY_POISONED: i32 = -15;
 
 /// Error type of the safe Rust API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +51,12 @@ pub enum Error {
     Panic,
     AbiMismatch,
     LengthOverflow,
+    InvalidHandle,
+    InvalidSeedLen(usize),
+    InvalidPublicKeyLen(usize),
+    InvalidSignatureLen(usize),
+    SignatureInvalid,
+    RegistryPoisoned,
 }
 
 impl Error {
@@ -54,6 +72,12 @@ impl Error {
             Error::Panic => E2EE_ERR_PANIC,
             Error::AbiMismatch => E2EE_ERR_ABI_MISMATCH,
             Error::LengthOverflow => E2EE_ERR_LENGTH_OVERFLOW,
+            Error::InvalidHandle => E2EE_ERR_INVALID_HANDLE,
+            Error::InvalidSeedLen(_) => E2EE_ERR_INVALID_SEED_LEN,
+            Error::InvalidPublicKeyLen(_) => E2EE_ERR_INVALID_PUBLIC_KEY_LEN,
+            Error::InvalidSignatureLen(_) => E2EE_ERR_INVALID_SIGNATURE_LEN,
+            Error::SignatureInvalid => E2EE_ERR_SIGNATURE_INVALID,
+            Error::RegistryPoisoned => E2EE_ERR_REGISTRY_POISONED,
         }
     }
 }
@@ -71,6 +95,12 @@ impl fmt::Display for Error {
             Error::Panic => f.write_str("panic caught at the boundary"),
             Error::AbiMismatch => f.write_str("abi mismatch"),
             Error::LengthOverflow => f.write_str("length overflow"),
+            Error::InvalidHandle => f.write_str("invalid key handle"),
+            Error::InvalidSeedLen(n) => write!(f, "invalid seed length {n}"),
+            Error::InvalidPublicKeyLen(n) => write!(f, "invalid public key length {n}"),
+            Error::InvalidSignatureLen(n) => write!(f, "invalid signature length {n}"),
+            Error::SignatureInvalid => f.write_str("signature verification failed"),
+            Error::RegistryPoisoned => f.write_str("key registry poisoned"),
         }
     }
 }
