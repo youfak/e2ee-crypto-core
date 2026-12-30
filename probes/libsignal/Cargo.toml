@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "libsignal-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# ADR 0002 section 9.2, item 1: does libsignal build for a native target, and
+# later for wasm32-unknown-unknown? The dependency is pinned to a commit SHA
+# because libsignal is not published on crates.io (ADR 0002 section 8, item 3).
+
+[dependencies]
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "8e12b1526f34313ca1d5a59dcea355e47caecde8" }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dev-dependencies]
+# Only for examples/ tests: OS CSPRNG implementing rand 0.9 traits (already in Cargo.lock transitively).
+rand = "0.9"

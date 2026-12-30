@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "openmls-wasm-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# ADR 0002 section 12, gate 2: does the chosen MLS stack actually build for
+# wasm32-unknown-unknown? This probe answers that and nothing else. It is not
+# part of e2ee-crypto-core and exercises no protocol behaviour.
+
+[dependencies]
+openmls = { version = "0.10", default-features = false, features = ["openmls_rust_crypto"] }
+openmls_rust_crypto = "0.7"
+openmls_basic_credential = "0.7"
+openmls_traits = "0.7"
+
+# getrandom 0.4 (pulled in transitively by the MLS stack) refuses to build for
+# wasm32-unknown-unknown unless a backend is chosen explicitly. This probe uses
+# "wasm_js", which routes randomness through wasm-bindgen and the JS
+# crypto.getRandomValues. See RESULT.md for why that coupling matters for the
+# Go WASM host.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[lib]
+crate-type = ["cdylib"]

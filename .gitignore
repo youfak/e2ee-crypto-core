@@ -1,0 +1,10 @@
+# Rust 构建产物。
+# crate 自身与 probes/ 下各探针都有 target 目录，实测合计约 2.3 GB
+# （probes 2,125 MB + 根 target 238 MB），绝不能进入版本库。
+target/
+
+# cargo 的备份文件
+**/*.rs.bk
+
+# 本地调试产物
+*.pdb

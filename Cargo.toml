@@ -1,0 +1,49 @@
+[package]
+name = "e2ee-crypto-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98"
+description = "Shared end-to-end encryption primitives for the Secure OpenIM workspace"
+license = "Apache-2.0"
+publish = false
+
+# This crate is a feasibility proof for T1.3, not a shipping protocol.
+#
+# It exists to answer three questions with evidence:
+#   1. Can one Rust source tree produce both a native static library (linked by
+#      Go via cgo) and a wasm32 module (loaded by Go WASM)?
+#   2. Can a versioned C ABI cross that boundary without leaking secrets and
+#      without unwinding a panic into the host?
+#   3. Do both targets produce byte-identical ciphertext for the same inputs?
+#
+# No cryptographic protocol is defined here. The AEAD is a mature, widely
+# reviewed implementation; the key schedule, ratchet and group state belong to
+# T1.4 and later.
+
+[lib]
+name = "e2ee_crypto_core"
+# staticlib: linked into Go through cgo on native platforms.
+# cdylib:    produces the wasm32 module for the Web build.
+# lib:       used by the integration tests and by future Rust consumers.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+# default-features = false is deliberate. The default feature set pulls in
+# getrandom, which has no backend on wasm32-unknown-unknown and would fail the
+# Web build with a compile error. This crate never generates randomness for the
+# AEAD: the caller supplies the nonce, and the only randomness in the crate
+# comes from the explicit source in src/rng.rs. Disabling the feature makes
+# that a property of the dependency graph rather than a convention.
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+zeroize = "1"
+
+# The native target reads randomness from the operating system. The wasm32
+# module must not: wasm32-unknown-unknown has no ambient entropy source, so the
+# host has to supply it through an imported function (see src/rng.rs).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.2"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1

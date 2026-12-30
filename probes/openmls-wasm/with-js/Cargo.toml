@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "openmls-wasm-js-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Minimal reproducer for the openmls wasm32 build question.
+# Difference from the parent probe: enables openmls' own `js` feature, which is
+# what pulls in `web-time` and turns on `getrandom/wasm_js`.
+
+[dependencies]
+openmls = { version = "0.10", default-features = false, features = ["openmls_rust_crypto", "js"] }
+openmls_rust_crypto = "0.7"
+openmls_basic_credential = "0.7"
+openmls_traits = "0.7"
+# Direct dependency purely so the probe can call the same getrandom that the MLS
+# stack resolves to; the `wasm_js` feature itself comes from openmls' `js`.
+getrandom = "0.4"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

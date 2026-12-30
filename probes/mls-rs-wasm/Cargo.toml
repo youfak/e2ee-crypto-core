@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "mls-rs-wasm-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# ADR 0002 section 9.1, gate 2: does mls-rs build for wasm32-unknown-unknown?
+# openmls and libsignal have already been measured (both fail on wasm32); this
+# probe closes the remaining candidate.
+#
+# default-features = false is required: the default set pulls in rayon, which
+# does not target wasm32. The crypto provider is not part of mls-rs at all, so
+# it has to be supplied here; the WebCrypto provider is the one that matters for
+# a browser-hosted build.
+
+[dependencies]
+mls-rs = { version = "0.58", default-features = false, features = ["std"] }
+mls-rs-crypto-webcrypto = "0.16"
+
+[lib]
+crate-type = ["cdylib"]

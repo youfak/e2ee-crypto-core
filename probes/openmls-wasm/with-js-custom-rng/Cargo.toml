@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "openmls-wasm-custom-rng-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Variant: openmls `js` feature is still required (that is what makes openmls
+# compile for wasm at all), but randomness is routed away from getrandom's
+# wasm_js/wasm-bindgen backend onto getrandom's `custom` backend, which calls
+# the crate-local `__getrandom_v03_custom` shim defined in src/lib.rs, which in
+# turn calls the host import `e2ee_host.e2ee_host_random_fill`.
+# Requires RUSTFLAGS: --cfg getrandom_backend="custom" for wasm32.
+
+[dependencies]
+openmls = { version = "0.10", default-features = false, features = ["openmls_rust_crypto", "js"] }
+openmls_rust_crypto = "0.7"
+openmls_basic_credential = "0.7"
+openmls_traits = "0.7"
+getrandom = "0.4"
+web-time = "1.1"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
