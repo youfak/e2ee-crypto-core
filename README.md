@@ -32,6 +32,15 @@ cargo test
 
 The toolchain is pinned in `rust-toolchain.toml` (1.98.0, with both targets).
 
+> **rustup resolves the toolchain from the current working directory, not from
+> `--manifest-path`.** Building this crate from a directory outside it silently
+> falls back to the default toolchain, and two toolchains with the same
+> `rustc --version` can produce different bytes. Build from the crate directory
+> or pass the full toolchain explicitly:
+> `cargo +1.98.0-x86_64-pc-windows-gnu build --release --locked --offline`.
+> `RUSTFLAGS` also changes the staticlib/rlib bytes, so it must be pinned for a
+> release. Measured evidence: `docs/reproducible-builds.md`.
+
 ## What is deliberately missing
 
 The key schedule, the ratchet, the group state, the session lifecycle, the
