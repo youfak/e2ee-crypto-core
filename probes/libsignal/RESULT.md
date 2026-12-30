@@ -71,7 +71,7 @@ you may need to enable the "wasm_js" crate feature.
 ## 未验证
 
 - `getrandom` custom backend 在两套栈上的实际可行性（本探针未实现）。
-- libsignal 的 Rust API 稳定性（需跨多个 `rev` 观察变更频率）。
+- libsignal 的 Rust API 稳定性 —— **已于 2026-12-30 实测**，见 `API_STABILITY.md`：抽样 9 个 `rev`，本项目依赖的 API 表面自 `cf148c45`（2026-10-22）起存在并可编译运行，此前抽样 `rev` 全部失败。
 - libsignal 在 Android JNI / iOS Swift / 桌面 C ABI 上的最小可用产物与体积。
 - SPQR 的行为、状态持久化与崩溃恢复。
 - PQXDH 握手的实测行为。
