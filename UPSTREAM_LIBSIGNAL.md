@@ -38,6 +38,7 @@ source = "git+https://github.com/signalapp/SparsePostQuantumRatchet.git?tag=v1.7
   - 存储：`InMemSignalProtocolStore::new` 及 `IdentityKeyStore` / `PreKeyStore` / `SignedPreKeyStore` / `KyberPreKeyStore` trait 方法；
   - 会话与消息：`initiate_session`、`message_encrypt`、`message_decrypt`、`PreKeySignalMessage::try_from`、`SignalMessage::try_from`、`CiphertextMessage::serialize`。
 - **随机源**：`src/signal.rs` 内的 `ProtocolCsprng` 适配器把 `crate::rng::fill`（Native 为 OS CSPRNG）接到 libsignal 要求的 `rand` 0.9 `Rng + CryptoRng` 参数；无弱随机回退。`rand` 0.9.5 原本就在 libsignal 的传递闭包中。
+- **PreKey 外层版本字节的已知行为**：`kind = 1` 的 PreKey 密文首字节当前为 `0x44`。上游解析器（`protocol.rs:446`）只校验高 4 位（必须为 3 或 4）而忽略低 4 位，且外层 PreKey 包装本身没有 MAC。因此翻转低 4 位任一比特仍会被接受并返回发送者原明文（无伪造、无降级，但该字节未被认证）；翻转高 4 位会被拒绝。本 crate **不**增加严格的低 4 位拒绝：该常量属于 libsignal，硬编码会使未来上游修订可能拒绝合法消息，而该字节不承载认证或密钥派生语义，拒绝它没有安全收益。`tests/signal_ffi.rs` 固定了当前行为，升级 `rev` 时行为变化会被测试发现。
 - **失败行为**：所有解密/协议失败返回 `SignalError`（静态文案，不回显密钥/明文/密文），不返回明文、不自动降级、不切换到其他协议。
 
 ## 3. 补丁差异清单

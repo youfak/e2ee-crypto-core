@@ -25,9 +25,11 @@
 //!   ([`InMemSignalProtocolStore`](libsignal_protocol::InMemSignalProtocolStore)).
 //!   Nothing is persisted, reloaded or crash-recovered here.
 //! * Native targets only (`#[cfg(not(target_arch = "wasm32"))]`). A wasm build
-//!   of the Signal module has not been produced or verified.
-//! * No C ABI / FFI function is exported for this module; ABI version 1 and the
-//!   existing exports are unchanged.
+//!   of the Signal module has not been produced or verified, and the wasm
+//!   build exports no Signal entry points.
+//! * On native targets this module is exported through the C ABI in
+//!   `src/ffi.rs` (the `e2ee_core_signal_*` functions). ABI version 1 and the
+//!   existing error codes are unchanged.
 //! * The pinned libsignal revision has no third-party cryptographic audit
 //!   evidence for this crate's use; this module is not production security
 //!   accepted. See `UPSTREAM_LIBSIGNAL.md`.
@@ -302,7 +304,8 @@ impl SealedSignalMessage {
 /// A Signal device: address, identity and protocol state.
 ///
 /// In this slice all state lives in libsignal's in-memory reference store and
-/// is lost when the value is dropped. There is no persistence or FFI here.
+/// is lost when the value is dropped. There is no persistence here; the C ABI
+/// wrapper lives in `src/ffi.rs` and `src/signal_handle.rs`.
 pub struct SignalDevice {
     address: ProtocolAddress,
     registration_id: u32,
@@ -450,6 +453,13 @@ impl SignalDevice {
     /// Initiator side: establishes a session with `remote_address` from the
     /// peer's exported pre-key bundle.
     ///
+    /// The bundle's own `device_id` must equal the device id of
+    /// `remote_address`; a mismatch returns
+    /// [`SignalError::InvalidPreKeyBundle`] before libsignal is called.
+    /// libsignal verifies the signed pre-key and Kyber pre-key signatures but
+    /// never cross-checks the bundle's device id against the address, so this
+    /// check belongs to the bundle format owner.
+    ///
     /// libsignal verifies the bundle signatures against the bundle's identity
     /// key before creating a session. If a session with `remote_address`
     /// already exists, libsignal archives it and installs the newly initiated
@@ -461,6 +471,9 @@ impl SignalDevice {
         bundle: &ExportedPreKeyBundle,
         now: SystemTime,
     ) -> Result<(), SignalError> {
+        if bundle.device_id != u8::from(remote_address.device_id()) {
+            return Err(SignalError::InvalidPreKeyBundle);
+        }
         let bundle = bundle.to_pre_key_bundle()?;
         block_on(initiate_session(
             remote_address,

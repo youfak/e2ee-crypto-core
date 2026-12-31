@@ -165,9 +165,9 @@ caller cannot distinguish them.
 | `e2ee_core_signal_device_release(handle)` | Releases a handle and drops its device state under the registry write lock. Unknown or already released handles return `E2EE_ERR_INVALID_HANDLE`. |
 | `e2ee_core_signal_identity_public_key(handle, out, out_cap, out_len)` | Writes the serialized public identity key. |
 | `e2ee_core_signal_pre_key_bundle_generate(handle, now_ms, pre_key_id, signed_pre_key_id, kyber_pre_key_id, out, out_cap, out_len)` | Generates and stores pre-keys and writes the encoded public bundle blob. A too-small `out_cap` returns `E2EE_ERR_BUFFER_TOO_SMALL` and writes the required length into `*out_len`. |
-| `e2ee_core_signal_session_initiate(handle, remote_account, remote_account_len, remote_device_id, bundle, bundle_len, now_ms)` | Initiates a session from a peer's bundle blob. |
+| `e2ee_core_signal_session_initiate(handle, remote_account, remote_account_len, remote_device_id, bundle, bundle_len, now_ms)` | Initiates a session from a peer's bundle blob. The blob's `device_id` must equal `remote_device_id`, otherwise `E2EE_ERR_SIGNAL_INVALID_BUNDLE`. |
 | `e2ee_core_signal_seal(handle, remote_account, remote_account_len, remote_device_id, plaintext, plaintext_len, now_ms, out, out_cap, out_len, out_kind)` | Encrypts `plaintext`. On success `*out_kind` is 1 for PreKey or 2 for Whisper. Too-small `out_cap` returns `E2EE_ERR_BUFFER_TOO_SMALL` and writes the required length into `*out_len` while clearing `*out_kind` to 0. |
-| `e2ee_core_signal_open(handle, remote_account, remote_account_len, remote_device_id, kind, ciphertext, ciphertext_len, out, out_cap, out_len)` | Decrypts a message; `kind` must be 1 or 2, otherwise `E2EE_ERR_SIGNAL_INVALID_MESSAGE`. Every failure wipes the whole `out_cap` buffer, sets `*out_len = 0` and returns a status code. |
+| `e2ee_core_signal_open(handle, remote_account, remote_account_len, remote_device_id, kind, ciphertext, ciphertext_len, out, out_cap, out_len)` | Decrypts a message; `kind` must be 1 or 2, otherwise `E2EE_ERR_SIGNAL_INVALID_MESSAGE`. `out_cap` must be at least `ciphertext_len`; a smaller buffer returns `E2EE_ERR_BUFFER_TOO_SMALL` before decryption, with the buffer zeroed and `*out_len = 0`, without consuming any protocol state. Every other failure (except the null-pointer pre-check on `out`/`out_len`) wipes the whole `out_cap` buffer, sets `*out_len = 0` and returns a status code. |
 
 ### Handles and concurrency
 
@@ -210,6 +210,42 @@ and any trailing bytes. Every parse failure returns
 `E2EE_ERR_SIGNAL_INVALID_BUNDLE`; a bundle whose signatures do not verify is
 reported with the same code.
 
+#### What the bundle signature covers
+
+libsignal verifies exactly two signatures, both made by `identity_key`:
+
+* the signature over `signed_pre_key_public`;
+* the signature over `kyber_pre_key_public`.
+
+No other field is covered by those signatures: the one-time pre-key public key
+(`pre_key_public`), all id fields (`pre_key_id`, `signed_pre_key_id`,
+`kyber_pre_key_id`), `registration_id` and `device_id` are not authenticated by
+the bundle format. `identity_key` itself is the verification key, so its
+authenticity depends on the caller's out-of-band identity verification (the
+existing trust decision over the contact fingerprint), not on the bundle.
+
+libsignal also does not cross-check `device_id` against the address it is
+initiating with, so this crate compares the bundle's `device_id` with the
+requested `remote_device_id` and rejects a mismatch with
+`E2EE_ERR_SIGNAL_INVALID_BUNDLE`.
+
+### PreKey outer version byte
+
+The first byte of a `kind = 1` (PreKey) ciphertext is the message version byte,
+currently `0x44`. libsignal's parser checks only the high nibble
+(`value[0] >> 4` must be 3 or 4, upstream `protocol.rs:446`) and ignores the
+low nibble; the outer PreKey wrapper has no MAC of its own. Flipping a bit of
+the low nibble is therefore accepted and `open` returns the sender's original
+plaintext: there is no forgery and no downgrade, but that low nibble is not
+authenticated. Flipping a bit of the high nibble is rejected.
+
+This crate deliberately does not reject a modified low nibble. The check would
+have to hard-code a constant that belongs to libsignal, so a future libsignal
+revision could make it reject legitimate messages, and the byte carries no
+authentication or key-derivation meaning, so rejecting it buys no security.
+`tests/signal_ffi.rs` pins the current behaviour so an upstream change cannot
+pass unnoticed.
+
 ### Failure semantics
 
 * A negative or unrepresentable `now_ms` returns
@@ -219,23 +255,38 @@ reported with the same code.
   or advanced the ratchet. For bundle generation the retry at the same ids
   replaces the stored records with the returned bundle; for `seal` the retry
   produces a fresh ciphertext that must be the one sent.
-* `e2ee_core_signal_open` pre-wipes the entire output buffer and sets
+* `e2ee_core_signal_open` checks `out_cap < ciphertext_len` before any
+  decryption and returns `E2EE_ERR_BUFFER_TOO_SMALL` with the output buffer
+  zeroed and `*out_len = 0` without calling libsignal, so no ratchet, session or
+  pre-key state is consumed and the same ciphertext can be retried with a
+  larger buffer. A decrypted plaintext is never longer than its ciphertext, so
+  `out_cap >= ciphertext_len` is always sufficient; the post-decryption length
+  check remains only as a defensive guard.
+* Otherwise `e2ee_core_signal_open` pre-wipes the entire output buffer and sets
   `*out_len = 0` before doing work, so every failure (including invalid kind,
-  malformed ciphertext, failed authentication, buffer too small, or a caught
-  panic) leaves only zeros and reports no plaintext. Because `*out_len` is 0 on
-  every failure, a too-small buffer cannot report a required length; the caller
-  must provide enough capacity on the first call.
+  malformed ciphertext, failed authentication, the defensive post-decrypt
+  capacity check, or a caught panic) leaves only zeros and reports no
+  plaintext. The null-pointer pre-check (`out == NULL` or `out_len == NULL`)
+  returns `E2EE_ERR_NULL_POINTER` before touching any buffer and is the only
+  failure that does not wipe `out_cap`. Because `*out_len` is 0 on every
+  failure, a too-small buffer cannot report a required length; the caller must
+  provide at least `ciphertext_len` capacity.
 
 ## Guarantees
 
 1. **No secret in an error path.** No entry point logs, formats or returns key
    material, plaintext or ciphertext. Failures are status codes only.
 2. **A failed `open` wipes the output buffer.** A partially written plaintext
-   never survives a failed call.
+   never survives a failed call. The only exception is the
+   `E2EE_ERR_NULL_POINTER` pre-check on a null `out` or `out_len`, which
+   touches no buffer.
 3. **Keys and nonces are wiped after use.** The stack copies in
    `e2ee_core_aead_seal` and `e2ee_core_aead_open` are zeroed before returning.
-4. **No panic crosses the boundary.** On native targets every entry point runs
-   inside `catch_unwind` and reports `E2EE_ERR_PANIC`. On
+4. **No panic crosses the boundary.** On native targets with unwinding enabled
+   (including test and debug builds) every entry point runs inside
+   `catch_unwind` and reports `E2EE_ERR_PANIC`. `Cargo.toml` sets
+   `[profile.release] panic = "abort"`, so in a release build a panic
+   terminates the process instead of returning a status code. On
    `wasm32-unknown-unknown` unwinding is unavailable, so the instance aborts,
    which is the loud failure the contract asks for.
 5. **A nonce is never generated internally.** The caller supplies it, and the
@@ -262,9 +313,18 @@ operation.
 
 ## Threading
 
-The functions are reentrant and hold no global state, so the host may call them
-from multiple goroutines. A single `seal`/`open` call must not be issued
-concurrently on the same output buffer.
+The library keeps process-wide state, so the C ABI is not globally reentrant:
+
+* Ed25519 keys and Signal devices live in process-wide handle registries
+  (`src/ed25519.rs`, `src/signal_handle.rs`) guarded by an `RwLock`.
+* Different devices may be used concurrently. Calls on the same Signal device
+  are serialised by that device's `Mutex`. Ed25519 `public_key`, `sign` and
+  `export_seed` take a shared read lock while `key_release` takes the write
+  lock.
+* The caller must not release a handle while another thread is using it; the
+  registry cannot detect that race.
+* A single `seal`/`open` call must not be issued concurrently on the same
+  output buffer.
 
 ## Not in this crate
 

@@ -271,6 +271,41 @@ fn tampered_ciphertext_fails_without_plaintext() {
 }
 
 #[test]
+fn bundle_device_id_must_match_remote_address() {
+    let mut alice = device("alice", 1, 1001);
+    let mut bob = device("bob", 2, 2002);
+    let alice_address = alice.address().clone();
+    let bob_address = bob.address().clone();
+
+    let bundle = bob
+        .generate_pre_key_bundle(now(), 1, 2, 3)
+        .expect("pre key bundle");
+    assert_eq!(bundle.device_id, 2);
+
+    // A bundle for device 2 is refused when addressed to device 1.
+    assert_eq!(
+        alice.initiate_session(&alice_address, &bundle, now()),
+        Err(SignalError::InvalidPreKeyBundle)
+    );
+    assert!(matches!(
+        alice.seal(&alice_address, b"x", now()),
+        Err(SignalError::SessionNotFound)
+    ));
+
+    // The same bundle is accepted for its matching address.
+    alice
+        .initiate_session(&bob_address, &bundle, now())
+        .expect("matching device id");
+    let sealed = alice
+        .seal(&bob_address, b"matching device id", now())
+        .expect("alice seal");
+    assert_eq!(
+        bob.open(&alice_address, &sealed).expect("bob open"),
+        b"matching device id"
+    );
+}
+
+#[test]
 fn identity_key_pair_serialization_round_trip() {
     let original = device("alice", 1, 1001);
     let bytes = original

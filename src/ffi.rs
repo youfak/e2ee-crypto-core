@@ -13,8 +13,12 @@
 //!
 //! # Panics
 //!
-//! A panic must never unwind into Go or into a wasm host. Every entry point
-//! that runs Rust logic wraps it, and reports [`E2EE_ERR_PANIC`] instead.
+//! A panic must never unwind into Go or into a wasm host. On native targets
+//! with unwinding enabled, every entry point wraps its Rust logic and reports
+//! [`E2EE_ERR_PANIC`]. `[profile.release]` sets `panic = "abort"`, so in a
+//! release build a panic terminates the process instead of returning a status
+//! code; on `wasm32-unknown-unknown` unwinding is unavailable and a panic
+//! aborts the instance.
 //!
 //! # Secrets
 //!
@@ -884,11 +888,20 @@ pub unsafe extern "C" fn e2ee_core_signal_seal(
 ///
 /// `kind` must be `1` (PreKey) or `2` (Whisper); any other value returns
 /// `E2EE_ERR_SIGNAL_INVALID_MESSAGE`. On success `*out_len` receives the
-/// plaintext length. On every failure the whole `out_cap` output buffer is
-/// wiped with zeros, `*out_len` is set to 0, and a status code is returned.
-/// A buffer too small for the decrypted plaintext returns
-/// `E2EE_ERR_BUFFER_TOO_SMALL` with `*out_len = 0`, so the caller must provide
-/// enough capacity on the first call.
+/// plaintext length.
+///
+/// `out_cap` must be at least `ciphertext_len`. If it is smaller, the call
+/// returns `E2EE_ERR_BUFFER_TOO_SMALL` with the output buffer zeroed and
+/// `*out_len = 0` before attempting decryption, so no ratchet, session or
+/// pre-key state is consumed and the same ciphertext can be retried once a
+/// large enough buffer is supplied. A decrypted plaintext is never longer than
+/// its ciphertext, so `out_cap >= ciphertext_len` is always sufficient; the
+/// post-decryption length check remains only as a defensive guard.
+///
+/// On every other failure the whole `out_cap` output buffer is wiped with
+/// zeros, `*out_len` is set to 0, and a status code is returned. If `out` or
+/// `out_len` is null the call returns `E2EE_ERR_NULL_POINTER` before touching
+/// any buffer.
 ///
 /// # Safety
 ///
@@ -922,8 +935,17 @@ pub unsafe extern "C" fn e2ee_core_signal_open(
         let remote_account =
             core::str::from_utf8(remote_account).map_err(|_| Error::SignalInvalidAddress)?;
         let ciphertext = borrow(ciphertext, ciphertext_len)?;
+        // A decrypted plaintext is never longer than its ciphertext, so an
+        // output buffer smaller than the ciphertext can never hold the result.
+        // Reject it before decrypting: libsignal's decrypt commits ratchet,
+        // session and pre-key state, and consuming a message the caller could
+        // not receive would lose it permanently.
+        if out_cap < ciphertext.len() {
+            return Err(Error::BufferTooSmall);
+        }
         let mut plaintext =
             signal_handle::open(handle, remote_account, remote_device_id, kind, ciphertext)?;
+        // Defensive guard only; the pre-check above already guarantees room.
         if out_cap < plaintext.len() {
             aead::wipe(&mut plaintext[..]);
             return Err(Error::BufferTooSmall);

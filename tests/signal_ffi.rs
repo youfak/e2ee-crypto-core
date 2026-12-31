@@ -211,7 +211,7 @@ fn tampered_ciphertext_fails_and_wipes_the_output_buffer() {
     let last = tampered.len() - 1;
     tampered[last] ^= 0x01;
 
-    let mut out = vec![0xAAu8; 128];
+    let mut out = vec![0xAAu8; ciphertext.len()];
     let mut out_len = 999usize;
     // SAFETY: every pointer is valid for its stated length.
     let status = unsafe {
@@ -549,4 +549,201 @@ fn seal_without_a_session_reports_session_not_found() {
     let status = seal(alice, "bob", 1, b"x", NOW_MS).expect_err("no session exists yet");
     assert_eq!(status, E2EE_ERR_SIGNAL_SESSION_NOT_FOUND);
     assert_eq!(release(alice), E2EE_ERR_OK);
+}
+
+fn open_with_capacity(
+    handle: u64,
+    remote_account: &str,
+    remote_device_id: u32,
+    kind: u8,
+    ciphertext: &[u8],
+    out_cap: usize,
+    guard: usize,
+) -> (i32, usize, Vec<u8>) {
+    let mut out = vec![0xAAu8; out_cap + guard];
+    let mut out_len = 999usize;
+    // SAFETY: out is valid for out_cap + guard writable bytes, the function is
+    // told only out_cap, and out_len is writable.
+    let status = unsafe {
+        e2ee_core_signal_open(
+            handle,
+            remote_account.as_ptr(),
+            remote_account.len(),
+            remote_device_id,
+            kind,
+            ciphertext.as_ptr(),
+            ciphertext.len(),
+            out.as_mut_ptr(),
+            out_cap,
+            &mut out_len,
+        )
+    };
+    (status, out_len, out)
+}
+
+#[test]
+fn undersized_open_buffer_reports_too_small_without_consuming_state() {
+    let alice = new_device("alice", 1);
+    let bob = new_device("bob", 1);
+    let bundle = generate_bundle(alice);
+    assert_eq!(initiate(bob, "alice", 1, &bundle, NOW_MS), E2EE_ERR_OK);
+
+    let plaintext = b"do not lose this plaintext";
+    let (kind, ciphertext) = seal(bob, "alice", 1, plaintext, NOW_MS).expect("bob seal");
+    let guard = 16usize;
+
+    // Zero capacity must fail without touching anything past out_cap.
+    let (status, out_len, out) = open_with_capacity(alice, "bob", 1, kind, &ciphertext, 0, guard);
+    assert_eq!(status, E2EE_ERR_BUFFER_TOO_SMALL);
+    assert_eq!(out_len, 0);
+    assert!(
+        out[guard..].iter().all(|byte| *byte == 0xAA),
+        "nothing may be written past out_cap"
+    );
+
+    // One byte short of ciphertext_len: the whole buffer is zeroed, nothing
+    // past out_cap is written, and *out_len is 0.
+    let out_cap = ciphertext.len() - 1;
+    let (status, out_len, out) =
+        open_with_capacity(alice, "bob", 1, kind, &ciphertext, out_cap, guard);
+    assert_eq!(status, E2EE_ERR_BUFFER_TOO_SMALL);
+    assert_eq!(out_len, 0);
+    assert!(
+        out[..out_cap].iter().all(|byte| *byte == 0),
+        "an undersized open must leave the output buffer zeroed"
+    );
+    assert!(
+        out[out_cap..].iter().all(|byte| *byte == 0xAA),
+        "nothing may be written past out_cap"
+    );
+
+    // No protocol state was consumed: the same ciphertext still opens.
+    let opened = open(alice, "bob", 1, kind, &ciphertext).expect("reopen after too-small buffer");
+    assert_eq!(opened, plaintext);
+
+    assert_eq!(release(alice), E2EE_ERR_OK);
+    assert_eq!(release(bob), E2EE_ERR_OK);
+}
+
+#[test]
+fn open_accepts_out_cap_equal_to_ciphertext_len_for_every_size() {
+    let sizes = [0usize, 1, 15, 16, 100, 1024, 4096];
+    for size in sizes {
+        let alice = new_device("alice", 1);
+        let bob = new_device("bob", 1);
+        let bundle = generate_bundle(alice);
+        assert_eq!(initiate(bob, "alice", 1, &bundle, NOW_MS), E2EE_ERR_OK);
+
+        let plaintext: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
+        let (kind, ciphertext) = seal(bob, "alice", 1, &plaintext, NOW_MS).expect("bob seal");
+        assert!(
+            plaintext.len() <= ciphertext.len(),
+            "plaintext is never longer than its ciphertext"
+        );
+
+        let guard = 8usize;
+        let (status, out_len, out) =
+            open_with_capacity(alice, "bob", 1, kind, &ciphertext, ciphertext.len(), guard);
+        assert_eq!(
+            status, E2EE_ERR_OK,
+            "size {size} must open at out_cap == ciphertext_len"
+        );
+        assert_eq!(out_len, plaintext.len());
+        assert_eq!(&out[..out_len], plaintext.as_slice());
+        assert!(
+            out[out_len..ciphertext.len()].iter().all(|byte| *byte == 0),
+            "unused output bytes must stay zeroed"
+        );
+        assert!(
+            out[ciphertext.len()..].iter().all(|byte| *byte == 0xAA),
+            "nothing may be written past out_cap"
+        );
+
+        assert_eq!(release(alice), E2EE_ERR_OK);
+        assert_eq!(release(bob), E2EE_ERR_OK);
+    }
+}
+
+#[test]
+fn bundle_device_id_must_match_the_requested_remote_device() {
+    let alice_device1 = new_device("alice", 1);
+    let alice_device2 = new_device("alice", 2);
+    let bob = new_device("bob", 1);
+
+    let bundle_for_device2 = generate_bundle(alice_device2);
+    assert_eq!(bundle_for_device2[5], 2, "bundle blob carries device_id 2");
+    let bundle_for_device1 = generate_bundle(alice_device1);
+    assert_eq!(bundle_for_device1[5], 1, "bundle blob carries device_id 1");
+
+    // A bundle for device 2 must not be accepted when initiating device 1.
+    assert_eq!(
+        initiate(bob, "alice", 1, &bundle_for_device2, NOW_MS),
+        E2EE_ERR_SIGNAL_INVALID_BUNDLE
+    );
+    assert_eq!(
+        initiate(bob, "alice", 2, &bundle_for_device1, NOW_MS),
+        E2EE_ERR_SIGNAL_INVALID_BUNDLE
+    );
+
+    // A matching bundle still works end to end.
+    assert_eq!(
+        initiate(bob, "alice", 1, &bundle_for_device1, NOW_MS),
+        E2EE_ERR_OK
+    );
+    let plaintext = b"matching device id";
+    let (kind, ciphertext) = seal(bob, "alice", 1, plaintext, NOW_MS).expect("bob seal");
+    let opened = open(alice_device1, "bob", 1, kind, &ciphertext).expect("alice open");
+    assert_eq!(opened, plaintext);
+
+    assert_eq!(release(alice_device1), E2EE_ERR_OK);
+    assert_eq!(release(alice_device2), E2EE_ERR_OK);
+    assert_eq!(release(bob), E2EE_ERR_OK);
+}
+
+#[test]
+fn prekey_outer_version_byte_low_nibble_is_not_authenticated() {
+    let plaintext = b"version byte pinning";
+
+    // Flipping any bit of the low nibble is accepted by the pinned libsignal
+    // and yields exactly the original plaintext.
+    for bit in [0x01u8, 0x02, 0x04, 0x08] {
+        let alice = new_device("alice", 1);
+        let bob = new_device("bob", 1);
+        let bundle = generate_bundle(alice);
+        assert_eq!(initiate(bob, "alice", 1, &bundle, NOW_MS), E2EE_ERR_OK);
+        let (kind, ciphertext) = seal(bob, "alice", 1, plaintext, NOW_MS).expect("bob seal");
+        assert_eq!(kind, 1, "prekey kind");
+        assert_eq!(ciphertext[0], 0x44, "pinned PreKey version byte");
+        let mut mutated = ciphertext.clone();
+        mutated[0] ^= bit;
+        let opened = open(alice, "bob", 1, kind, &mutated)
+            .expect("low nibble mutation is accepted by the pinned libsignal");
+        assert_eq!(opened, plaintext);
+        assert_eq!(release(alice), E2EE_ERR_OK);
+        assert_eq!(release(bob), E2EE_ERR_OK);
+    }
+
+    // Flipping any bit of the high nibble is rejected and zeroes the buffer.
+    for bit in [0x10u8, 0x20, 0x40, 0x80] {
+        let alice = new_device("alice", 1);
+        let bob = new_device("bob", 1);
+        let bundle = generate_bundle(alice);
+        assert_eq!(initiate(bob, "alice", 1, &bundle, NOW_MS), E2EE_ERR_OK);
+        let (kind, ciphertext) = seal(bob, "alice", 1, plaintext, NOW_MS).expect("bob seal");
+        assert_eq!(kind, 1, "prekey kind");
+        let mut mutated = ciphertext.clone();
+        mutated[0] ^= bit;
+
+        let out_cap = ciphertext.len();
+        let (status, out_len, out) =
+            open_with_capacity(alice, "bob", 1, kind, &mutated, out_cap, 8);
+        assert_ne!(status, E2EE_ERR_OK, "high nibble mutation must be rejected");
+        assert_eq!(out_len, 0);
+        assert!(
+            out[..out_cap].iter().all(|byte| *byte == 0),
+            "a rejected open must leave the output buffer zeroed"
+        );
+        assert_eq!(release(alice), E2EE_ERR_OK);
+        assert_eq!(release(bob), E2EE_ERR_OK);
+    }
 }
