@@ -84,6 +84,20 @@ libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "8e
 # libsignal's dependency closure, so this adds no new package version.
 rand = { version = "0.9", default-features = false }
 
+# MLS (RFC 9420) group core over OpenMLS, native only in this slice.
+#
+# Exact pins: the openmls 0.10.0 stack verified by the openmls-wasm browser
+# probe (openmls_rust_crypto 0.7.0, openmls_basic_credential 0.7.0,
+# tls_codec 0.5.0). These crates implement the protocol and cryptography;
+# src/mls.rs only adapts their public API and defines no algorithm of its own.
+# The dependency is target-gated to non-wasm targets because no wasm32 MLS path
+# is built or verified in this slice. Licenses: openmls, openmls_rust_crypto
+# and openmls_basic_credential are MIT; tls_codec is Apache-2.0 OR MIT.
+openmls = { version = "=0.10.0", default-features = false, features = ["openmls_rust_crypto"] }
+openmls_rust_crypto = "=0.7.0"
+openmls_basic_credential = "=0.7.0"
+tls_codec = "=0.5.0"
+
 [dev-dependencies]
 # Test-only dependencies. They are used by integration tests and probes and
 # never enter the library artifact, the published dependency set or NOTICE.

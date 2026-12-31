@@ -27,6 +27,10 @@ pub mod signal;
 // Handle registry, bundle codec and error mapping for the Signal C ABI.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod signal_handle;
+// In-memory MLS (RFC 9420) group core over OpenMLS, native-only in this slice.
+// No C ABI export, no provider integration and no persistence.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mls;
 
 pub use aead::{open, seal, AEAD_KEY_LEN, AEAD_NONCE_LEN, AEAD_TAG_LEN};
 pub use attachment::{
