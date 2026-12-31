@@ -51,7 +51,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Collect the ADR 0030 section 3 checklist equivalents
+        # The runner starts these blocks with "bash -e". "set +e" first is what
+        # actually makes the evidence collection tolerant of a failing probe;
+        # "set -uo pipefail" alone would leave "-e" in force.
         run: |
+          set +e
           set -uo pipefail
           mkdir -p evidence
           {
@@ -61,7 +65,8 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "sha: $(git rev-parse HEAD)"
             echo "run id: ${{ github.run_id }}"
-            echo "runner: ${{ github.runner }}"
+            echo "runner: ${{ runner.name }}"
+            echo "runner os: ${{ runner.os }}"
             echo
             echo "## 1. macOS version and CPU architecture"
             sw_vers || true
@@ -111,8 +116,12 @@ jobs:
             echo "origin: $(git remote get-url origin 2>/dev/null | sed -E 's#//[^@/]*@#//***@#')"
             echo
             echo "## 13. Existing OpenIM related projects"
-            echo "This is an ephemeral GitHub runner, so no pre-existing OpenIM checkout is expected."
-            ls -1 "$HOME" 2>/dev/null | head -50 || true
+            echo "Searching the usual roots for a pre-existing OpenIM checkout:"
+            for root in "$HOME" "$GITHUB_WORKSPACE" /opt /usr/local/src; do
+              [ -d "$root" ] || continue
+              find "$root" -maxdepth 3 -iname '*open*im*' -print 2>/dev/null | head -20
+            done
+            echo "search finished"
           } > evidence/environment.md 2>&1
           cat evidence/environment.md
 
@@ -131,15 +140,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install protoc
+        env:
+          PROTOC_VERSION: ${{ inputs.protoc_version }}
         run: |
           set -euo pipefail
-          version="${{ inputs.protoc_version }}"
           case "$(uname -m)" in
             arm64) arch=aarch_64 ;;
             x86_64) arch=x86_64 ;;
             *) echo "unsupported architecture: $(uname -m)"; exit 1 ;;
           esac
-          url="https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-osx-${arch}.zip"
+          url="https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-osx-${arch}.zip"
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fsSL "$url" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
@@ -176,15 +186,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install protoc
+        env:
+          PROTOC_VERSION: ${{ inputs.protoc_version }}
         run: |
           set -euo pipefail
-          version="${{ inputs.protoc_version }}"
           case "$(uname -m)" in
             arm64) arch=aarch_64 ;;
             x86_64) arch=x86_64 ;;
             *) echo "unsupported architecture: $(uname -m)"; exit 1 ;;
           esac
-          url="https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-osx-${arch}.zip"
+          url="https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-osx-${arch}.zip"
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fsSL "$url" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
@@ -222,7 +233,11 @@ jobs:
           done
 
       - name: Record the size evidence
+        # Values are computed into variables first: a failure inside a command
+        # substitution inside an echo would otherwise leave an empty field
+        # while the step still reports success.
         run: |
+          set +e
           set -uo pipefail
           mkdir -p evidence
           {
@@ -239,13 +254,18 @@ jobs:
             echo "| triple | bytes | sha256 |"
             echo "|---|---|---|"
             for f in archives/*.a; do
+              [ -f "$f" ] || continue
               triple="$(basename "$f" .a | sed 's/^libe2ee_crypto_core-//')"
-              echo "| $triple | $(stat -f%z "$f") | $(shasum -a 256 "$f" | awk '{print $1}') |"
+              size="$(stat -f%z "$f" 2>/dev/null || echo unknown)"
+              digest="$(shasum -a 256 "$f" 2>/dev/null | awk '{print $1}' || echo unknown)"
+              echo "| $triple | $size | $digest |"
             done
             echo
             echo "## lipo"
             for f in archives/*.a; do
-              echo "- $(basename "$f"): $(lipo -info "$f" 2>&1)"
+              [ -f "$f" ] || continue
+              info="$(lipo -info "$f" 2>&1 || echo unknown)"
+              echo "- $(basename "$f"): $info"
             done
             echo
             echo "## pinned libsignal revision"
