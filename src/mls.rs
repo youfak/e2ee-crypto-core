@@ -439,6 +439,31 @@ impl MlsDevice {
             .map(|group| group.epoch().as_u64())
             .ok_or(MlsError::GroupNotFound)
     }
+
+    /// Number of members currently in the group.
+    ///
+    /// Read-only membership metadata that is already visible to every group
+    /// member. It exposes no key material, group secret or exporter secret.
+    pub fn member_count(&self, group_id: &[u8]) -> Result<usize, MlsError> {
+        self.groups
+            .get(group_id)
+            .map(|group| group.members().count())
+            .ok_or(MlsError::GroupNotFound)
+    }
+
+    /// Credential identities of the members currently in the group, sorted.
+    ///
+    /// Read-only membership metadata that is already visible to every group
+    /// member. It exposes no key material, group secret or exporter secret.
+    pub fn member_identities(&self, group_id: &[u8]) -> Result<Vec<Vec<u8>>, MlsError> {
+        let group = self.groups.get(group_id).ok_or(MlsError::GroupNotFound)?;
+        let mut identities: Vec<Vec<u8>> = group
+            .members()
+            .map(|member| member.credential.serialized_content().to_vec())
+            .collect();
+        identities.sort();
+        Ok(identities)
+    }
 }
 
 impl fmt::Debug for MlsDevice {

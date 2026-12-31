@@ -341,3 +341,191 @@ fn welcome_for_another_device_is_rejected() {
         .expect_err("a device without the matching KeyPackage must not join");
     assert_eq!(err, MlsError::InvalidWelcome);
 }
+
+struct Triple {
+    alice: MlsDevice,
+    bob: MlsDevice,
+    charlie: MlsDevice,
+}
+
+/// Alice creates `group-1`, adds Bob (who joins from Welcome at epoch 1), then
+/// adds Charlie (epoch 2). Bob processes the add-Charlie Commit, so all three
+/// devices hold the same epoch 2 state with membership
+/// `{alice, bob, charlie}`.
+fn triple_at_epoch_two() -> Triple {
+    let mut alice = device(b"alice");
+    let mut bob = device(b"bob");
+    let mut charlie = device(b"charlie");
+
+    alice.create_group(GROUP_ID).expect("create group");
+
+    let bob_key_package = key_package(&bob);
+    let added_bob = alice
+        .add_member(GROUP_ID, &bob_key_package)
+        .expect("add bob");
+    let group = bob.join_group(added_bob.welcome()).expect("bob joins");
+    assert_eq!(group, GROUP_ID);
+
+    let charlie_key_package = key_package(&charlie);
+    let added_charlie = alice
+        .add_member(GROUP_ID, &charlie_key_package)
+        .expect("add charlie");
+
+    let applied = expect_commit_epoch(
+        bob.receive(GROUP_ID, added_charlie.commit())
+            .expect("bob processes the add-charlie commit"),
+    );
+    assert_eq!(applied, 2);
+
+    let group = charlie
+        .join_group(added_charlie.welcome())
+        .expect("charlie joins");
+    assert_eq!(group, GROUP_ID);
+
+    assert_eq!(alice.epoch(GROUP_ID).expect("alice epoch"), 2);
+    assert_eq!(bob.epoch(GROUP_ID).expect("bob epoch"), 2);
+    assert_eq!(charlie.epoch(GROUP_ID).expect("charlie epoch"), 2);
+    assert_eq!(alice.member_count(GROUP_ID).expect("alice count"), 3);
+    assert_eq!(bob.member_count(GROUP_ID).expect("bob count"), 3);
+    assert_eq!(charlie.member_count(GROUP_ID).expect("charlie count"), 3);
+
+    Triple {
+        alice,
+        bob,
+        charlie,
+    }
+}
+
+#[test]
+fn removing_a_member_reduces_the_group_membership() {
+    let mut triple = triple_at_epoch_two();
+
+    assert_eq!(
+        triple
+            .alice
+            .member_identities(GROUP_ID)
+            .expect("identities"),
+        vec![b"alice".to_vec(), b"bob".to_vec(), b"charlie".to_vec()]
+    );
+
+    let commit = triple
+        .alice
+        .remove_member(GROUP_ID, b"bob")
+        .expect("remove bob");
+    assert_eq!(triple.alice.epoch(GROUP_ID).expect("alice epoch"), 3);
+    assert_eq!(triple.alice.member_count(GROUP_ID).expect("alice count"), 2);
+    assert_eq!(
+        triple
+            .alice
+            .member_identities(GROUP_ID)
+            .expect("identities"),
+        vec![b"alice".to_vec(), b"charlie".to_vec()]
+    );
+
+    // Bob and Charlie still hold their un-advanced local state until they
+    // process the removal Commit.
+    assert_eq!(triple.bob.member_count(GROUP_ID).expect("bob count"), 3);
+    assert_eq!(triple.charlie.epoch(GROUP_ID).expect("charlie epoch"), 2);
+
+    // Bob (the removed member) processes and merges his own removal Commit.
+    let applied = expect_commit_epoch(
+        triple
+            .bob
+            .receive(GROUP_ID, &commit)
+            .expect("removed member can process the removal commit"),
+    );
+    assert_eq!(applied, 3);
+
+    // Charlie, who remains a member, also merges the Commit and sees the
+    // reduced membership.
+    let applied = expect_commit_epoch(
+        triple
+            .charlie
+            .receive(GROUP_ID, &commit)
+            .expect("remaining member processes the removal commit"),
+    );
+    assert_eq!(applied, 3);
+    assert_eq!(
+        triple
+            .charlie
+            .member_count(GROUP_ID)
+            .expect("charlie count"),
+        2
+    );
+    assert_eq!(
+        triple
+            .charlie
+            .member_identities(GROUP_ID)
+            .expect("identities"),
+        vec![b"alice".to_vec(), b"charlie".to_vec()]
+    );
+}
+
+#[test]
+fn removed_member_that_merged_its_removal_cannot_seal() {
+    let mut triple = triple_at_epoch_two();
+    let commit = triple
+        .alice
+        .remove_member(GROUP_ID, b"bob")
+        .expect("remove bob");
+
+    let applied = expect_commit_epoch(
+        triple
+            .bob
+            .receive(GROUP_ID, &commit)
+            .expect("removed member processes the removal commit"),
+    );
+    assert_eq!(applied, 3);
+    assert_eq!(triple.bob.epoch(GROUP_ID).expect("bob epoch"), 3);
+
+    let err = triple
+        .bob
+        .seal(GROUP_ID, b"message after being removed")
+        .expect_err("a removed member must not seal after merging its removal");
+    assert_eq!(err, MlsError::ProtocolFailure);
+}
+
+#[test]
+fn removed_member_that_merged_its_removal_cannot_decrypt_new_epoch_messages() {
+    let mut triple = triple_at_epoch_two();
+    let commit = triple
+        .alice
+        .remove_member(GROUP_ID, b"bob")
+        .expect("remove bob");
+
+    let applied = expect_commit_epoch(
+        triple
+            .bob
+            .receive(GROUP_ID, &commit)
+            .expect("removed member processes the removal commit"),
+    );
+    assert_eq!(applied, 3);
+    let applied = expect_commit_epoch(
+        triple
+            .charlie
+            .receive(GROUP_ID, &commit)
+            .expect("remaining member processes the removal commit"),
+    );
+    assert_eq!(applied, 3);
+
+    let ciphertext = triple
+        .alice
+        .seal(GROUP_ID, b"epoch three secret")
+        .expect("seal");
+
+    // The same ciphertext is valid for a remaining member, so the rejection
+    // below is caused by the removal and not by a malformed message.
+    let plaintext = expect_application(
+        triple
+            .charlie
+            .receive(GROUP_ID, &ciphertext)
+            .expect("remaining member decrypts the new epoch message"),
+    );
+    assert_eq!(plaintext, b"epoch three secret");
+
+    let err = triple
+        .bob
+        .receive(GROUP_ID, &ciphertext)
+        .expect_err("a removed member must not decrypt new epoch messages");
+    assert_eq!(err, MlsError::MessageRejected);
+}
