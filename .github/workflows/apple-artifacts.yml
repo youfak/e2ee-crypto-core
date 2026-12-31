@@ -54,6 +54,17 @@ jobs:
         # The runner starts these blocks with "bash -e". "set +e" first is what
         # actually makes the evidence collection tolerant of a failing probe;
         # "set -uo pipefail" alone would leave "-e" in force.
+        # Context values come in through env: so this run block holds no
+        # expression interpolation. Every command substitution is captured
+        # into a variable and its status checked: under "set +e" a failed
+        # substitution inside an echo would otherwise leave an empty field or a
+        # misleading zero while the step still reported success.
+        env:
+          EVIDENCE_REPOSITORY: ${{ github.repository }}
+          EVIDENCE_REF: ${{ github.ref }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUNNER_NAME: ${{ runner.name }}
+          EVIDENCE_RUNNER_OS: ${{ runner.os }}
         run: |
           set +e
           set -uo pipefail
@@ -61,12 +72,13 @@ jobs:
           {
             echo "# Apple build environment evidence"
             echo
-            echo "repository: ${{ github.repository }}"
-            echo "ref: ${{ github.ref }}"
-            echo "sha: $(git rev-parse HEAD)"
-            echo "run id: ${{ github.run_id }}"
-            echo "runner: ${{ runner.name }}"
-            echo "runner os: ${{ runner.os }}"
+            echo "repository: $EVIDENCE_REPOSITORY"
+            echo "ref: $EVIDENCE_REF"
+            sha="$(git rev-parse HEAD 2>/dev/null)" || sha="<unavailable: git rev-parse HEAD failed>"
+            echo "sha: $sha"
+            echo "run id: $EVIDENCE_RUN_ID"
+            echo "runner: $EVIDENCE_RUNNER_NAME"
+            echo "runner os: $EVIDENCE_RUNNER_OS"
             echo
             echo "## 1. macOS version and CPU architecture"
             sw_vers || true
@@ -75,7 +87,8 @@ jobs:
             echo
             echo "## 2. Xcode version"
             xcodebuild -version || true
-            echo "developer dir: $(xcode-select -p 2>/dev/null || echo unknown)"
+            developer_dir="$(xcode-select -p 2>/dev/null)" || developer_dir="<unavailable: xcode-select -p failed>"
+            echo "developer dir: $developer_dir"
             echo
             echo "## 3. Xcode Command Line Tools"
             pkgutil --pkg-info=com.apple.pkg.CLTools_Executors 2>/dev/null || echo "CLT package info unavailable"
@@ -110,10 +123,22 @@ jobs:
             echo
             echo "## 12. Git environment"
             git --version || true
-            echo "head: $(git rev-parse HEAD)"
-            echo "subject: $(git log -1 --format=%s)"
-            echo "dirty entries: $(git status --porcelain | wc -l | tr -d ' ')"
-            echo "origin: $(git remote get-url origin 2>/dev/null | sed -E 's#//[^@/]*@#//***@#')"
+            head_sha="$(git rev-parse HEAD 2>/dev/null)" || head_sha="<unavailable: git rev-parse HEAD failed>"
+            echo "head: $head_sha"
+            subject="$(git log -1 --format=%s 2>/dev/null)" || subject="<unavailable: git log -1 failed>"
+            echo "subject: $subject"
+            dirty_entries="<unavailable: git status --porcelain failed>"
+            if dirty_output="$(git status --porcelain 2>/dev/null)"; then
+              dirty_entries="$(printf '%s' "$dirty_output" | awk 'END { print NR + 0 }')" \
+                || dirty_entries="<unavailable: counting dirty entries failed>"
+            fi
+            echo "dirty entries: $dirty_entries"
+            origin="<unavailable: git remote get-url origin failed>"
+            if origin_raw="$(git remote get-url origin 2>/dev/null)"; then
+              origin="$(printf '%s' "$origin_raw" | sed -E 's#//[^@/]*@#//***@#')" \
+                || origin="<unavailable: sanitising the origin url failed>"
+            fi
+            echo "origin: $origin"
             echo
             echo "## 13. Existing OpenIM related projects"
             echo "Searching the usual roots for a pre-existing OpenIM checkout:"
@@ -233,9 +258,10 @@ jobs:
           done
 
       - name: Record the size evidence
-        # Values are computed into variables first: a failure inside a command
-        # substitution inside an echo would otherwise leave an empty field
-        # while the step still reports success.
+        # Values are computed into variables first and their exit status is
+        # checked: a failure inside a command substitution inside an echo would
+        # otherwise leave an empty field or a misleading zero while the step
+        # still reports success.
         run: |
           set +e
           set -uo pipefail
@@ -245,7 +271,8 @@ jobs:
             echo
             echo "This is an input to ADR 0029 G4, not a G4 pass."
             echo
-            echo "sha: $(git rev-parse HEAD)"
+            sha="$(git rev-parse HEAD 2>/dev/null)" || sha="<unavailable: git rev-parse HEAD failed>"
+            echo "sha: $sha"
             echo "signing: none, the archives are unsigned"
             echo "distribution: workflow artifact only"
             echo
@@ -255,17 +282,26 @@ jobs:
             echo "|---|---|---|"
             for f in archives/*.a; do
               [ -f "$f" ] || continue
-              triple="$(basename "$f" .a | sed 's/^libe2ee_crypto_core-//')"
-              size="$(stat -f%z "$f" 2>/dev/null || echo unknown)"
-              digest="$(shasum -a 256 "$f" 2>/dev/null | awk '{print $1}' || echo unknown)"
+              base="$(basename "$f" .a)" || base="<unavailable: basename failed>"
+              triple="${base#libe2ee_crypto_core-}"
+              size="$(stat -f%z "$f" 2>/dev/null)" || size="<unavailable: stat -f%z failed>"
+              if digest_line="$(shasum -a 256 "$f" 2>/dev/null)"; then
+                digest="$(printf '%s' "$digest_line" | awk '{print $1}')" \
+                  || digest="<unavailable: parsing shasum output failed>"
+              else
+                digest="<unavailable: shasum -a 256 failed>"
+              fi
               echo "| $triple | $size | $digest |"
             done
             echo
             echo "## lipo"
             for f in archives/*.a; do
               [ -f "$f" ] || continue
-              info="$(lipo -info "$f" 2>&1 || echo unknown)"
-              echo "- $(basename "$f"): $info"
+              name="$(basename "$f")" || name="<unavailable: basename failed>"
+              if ! info="$(lipo -info "$f" 2>&1)"; then
+                info="<unavailable: lipo -info failed: $info>"
+              fi
+              echo "- $name: $info"
             done
             echo
             echo "## pinned libsignal revision"
