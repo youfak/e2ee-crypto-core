@@ -8,3 +8,6 @@ target/
 
 # 本地调试产物
 *.pdb
+
+# wasm-bindgen 生成的胶水与 .wasm 产物（可按各探针 RESULT.md 中的命令重新生成）
+probes/**/pkg/

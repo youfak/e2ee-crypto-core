@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "openmls-browser-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Real MLS group round-trip compiled to wasm32-unknown-unknown and executed in
+# Node and a real browser. Versions are pinned to the exact versions verified in
+# the parent probe; see ../INVESTIGATION.md and ./RESULT.md.
+
+[dependencies]
+openmls = { version = "=0.10.0", default-features = false, features = ["openmls_rust_crypto", "js"] }
+openmls_rust_crypto = "=0.7.0"
+openmls_basic_credential = "=0.7.0"
+openmls_traits = "=0.7.0"
+getrandom = "=0.4.4"
+wasm-bindgen = "=0.2.131"
+tls_codec = "0.5"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

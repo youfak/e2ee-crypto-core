@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "libsignal-wasm-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Feasibility probe: can the official libsignal commit pinned by the parent
+# libsignal probe be compiled to wasm32-unknown-unknown at all?
+# The pinned rev is identical to probes/libsignal/Cargo.toml.
+
+[dependencies]
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "8e12b1526f34313ca1d5a59dcea355e47caecde8" }
+# Direct dependency only to name getrandom::Error in the custom backend shim.
+getrandom = "=0.4.4"
+# OsRng adapter over getrandom 0.3 (same version already in libsignal's graph).
+rand = "=0.9.5"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

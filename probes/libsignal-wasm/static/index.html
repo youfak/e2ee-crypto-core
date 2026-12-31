@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>libsignal wasm32 probe</title></head>
+<body>
+<pre id="result">PENDING</pre>
+<script type="module">
+  const el = document.getElementById('result');
+  try {
+    const bytes = await (await fetch('/libsignal_wasm_probe.wasm')).arrayBuffer();
+    let memory;
+    let rngCalls = 0;
+    let rngBytes = 0;
+    const imports = {
+      e2ee_host: {
+        e2ee_host_random_fill(ptr, len) {
+          const view = new Uint8Array(memory.buffer, ptr, len);
+          crypto.getRandomValues(view);
+          rngCalls++;
+          rngBytes += len;
+          return 0;
+        },
+      },
+    };
+    const { instance } = await WebAssembly.instantiate(bytes, imports);
+    memory = instance.exports.memory;
+    const result = instance.exports.probe_libsignal_roundtrip();
+    el.textContent = 'BROWSER_RESULT: ' + JSON.stringify({
+      result, rngCalls, rngBytes, ok: result === 0,
+      status: result === 0 ? 'LIBSIGNAL_WASM_OK' : 'LIBSIGNAL_WASM_FAIL',
+    });
+  } catch (e) {
+    el.textContent = 'BROWSER_ERROR: ' + (e && e.stack ? e.stack : String(e));
+  }
+</script>
+</body>
+</html>

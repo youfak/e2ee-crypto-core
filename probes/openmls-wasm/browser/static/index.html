@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>openmls wasm32 probe</title></head>
+<body>
+<pre id="result">PENDING</pre>
+<script type="module">
+  const resultEl = document.getElementById('result');
+  try {
+    const mod = await import('./pkg/openmls_browser_probe.js');
+    await mod.default();
+    const value = mod.run_mls_roundtrip();
+    resultEl.textContent = 'BROWSER_RESULT: ' + value;
+    console.log('BROWSER_RESULT: ' + value);
+    document.title = 'DONE';
+  } catch (e) {
+    resultEl.textContent = 'BROWSER_ERROR: ' + (e && e.stack ? e.stack : String(e));
+    console.error(e);
+    document.title = 'ERROR';
+  }
+</script>
+</body>
+</html>
