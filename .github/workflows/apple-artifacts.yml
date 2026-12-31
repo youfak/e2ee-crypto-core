@@ -1,0 +1,270 @@
+# Apple platform build evidence for e2ee-crypto-core.
+#
+# Scope, from the maintainer decisions of 2026-12-31:
+#   * manual dispatch only: there is no push, pull_request, schedule or
+#     release trigger;
+#   * artifacts stay inside the workflow run: nothing is published to a GitHub
+#     Release and nothing is distributed;
+#   * no signing and no notarisation: the produced archives are unsigned;
+#   * no credential of any kind is requested or consumed.
+#
+# The workflow collects input evidence for ADR 0029 G4 (Apple artifact size and
+# buildability). It does not satisfy G4 on its own: G4 also needs the
+# interoperation evidence of G14, which this workflow does not produce.
+#
+# NOT VERIFIED: every step below was written on a machine without macOS, Xcode
+# or an Apple toolchain. Nothing here has ever been executed. Treat the first
+# run as a trial and expect to correct it.
+
+name: Apple artifacts (evidence only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      protoc_version:
+        description: "protoc release used by the libsignal and spqr prost-build build scripts"
+        required: true
+        default: "35.1"
+        type: string
+      ios_deployment_target:
+        description: "IPHONEOS_DEPLOYMENT_TARGET for the iOS builds"
+        required: true
+        default: "13.0"
+        type: string
+      macos_deployment_target:
+        description: "MACOSX_DEPLOYMENT_TARGET for the macOS builds"
+        required: true
+        default: "11.0"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  environment-evidence:
+    name: Environment evidence
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collect the ADR 0030 section 3 checklist equivalents
+        run: |
+          set -uo pipefail
+          mkdir -p evidence
+          {
+            echo "# Apple build environment evidence"
+            echo
+            echo "repository: ${{ github.repository }}"
+            echo "ref: ${{ github.ref }}"
+            echo "sha: $(git rev-parse HEAD)"
+            echo "run id: ${{ github.run_id }}"
+            echo "runner: ${{ github.runner }}"
+            echo
+            echo "## 1. macOS version and CPU architecture"
+            sw_vers || true
+            uname -a || true
+            sysctl -n machdep.cpu.brand_string || true
+            echo
+            echo "## 2. Xcode version"
+            xcodebuild -version || true
+            echo "developer dir: $(xcode-select -p 2>/dev/null || echo unknown)"
+            echo
+            echo "## 3. Xcode Command Line Tools"
+            pkgutil --pkg-info=com.apple.pkg.CLTools_Executors 2>/dev/null || echo "CLT package info unavailable"
+            ls -d /Library/Developer/CommandLineTools 2>/dev/null || echo "no /Library/Developer/CommandLineTools"
+            echo
+            echo "## 4. iOS SDK version"
+            xcodebuild -showsdks 2>/dev/null || true
+            echo
+            echo "## 5. Available simulators"
+            xcrun simctl list devices available 2>/dev/null || true
+            echo
+            echo "## 6. Swift version"
+            swift --version 2>&1 || true
+            echo
+            echo "## 7. CocoaPods"
+            pod --version 2>&1 || echo "cocoapods not installed"
+            echo
+            echo "## 8. Go and gomobile"
+            go version 2>&1 || echo "go not installed"
+            gomobile version 2>&1 || echo "gomobile not installed"
+            echo
+            echo "## 9. Rust and Cargo"
+            rustc --version 2>&1 || true
+            cargo --version 2>&1 || true
+            rustup show 2>&1 || true
+            echo
+            echo "## 10. Apple target toolchains"
+            rustup target list --installed 2>&1 || true
+            echo
+            echo "## 11. Disk space"
+            df -h / 2>&1 || true
+            echo
+            echo "## 12. Git environment"
+            git --version || true
+            echo "head: $(git rev-parse HEAD)"
+            echo "subject: $(git log -1 --format=%s)"
+            echo "dirty entries: $(git status --porcelain | wc -l | tr -d ' ')"
+            echo "origin: $(git remote get-url origin 2>/dev/null | sed -E 's#//[^@/]*@#//***@#')"
+            echo
+            echo "## 13. Existing OpenIM related projects"
+            echo "This is an ephemeral GitHub runner, so no pre-existing OpenIM checkout is expected."
+            ls -1 "$HOME" 2>/dev/null | head -50 || true
+          } > evidence/environment.md 2>&1
+          cat evidence/environment.md
+
+      - name: Upload environment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crypto-core-environment-evidence
+          path: evidence/environment.md
+          if-no-files-found: error
+
+  host-gates:
+    name: Host gates on macOS
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install protoc
+        run: |
+          set -euo pipefail
+          version="${{ inputs.protoc_version }}"
+          case "$(uname -m)" in
+            arm64) arch=aarch_64 ;;
+            x86_64) arch=x86_64 ;;
+            *) echo "unsupported architecture: $(uname -m)"; exit 1 ;;
+          esac
+          url="https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-osx-${arch}.zip"
+          mkdir -p "$RUNNER_TEMP/protoc"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/protoc.zip"
+          unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          "$RUNNER_TEMP/protoc/bin/protoc" --version
+          echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
+
+      - name: Add the components the minimal toolchain profile omits
+        run: |
+          set -euo pipefail
+          rustup component add rustfmt clippy
+          rustc --version
+          cargo --version
+
+      - name: cargo build
+        run: cargo build --locked
+
+      - name: cargo test
+        run: cargo test --locked
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo fmt
+        run: cargo fmt --check
+
+  apple-targets:
+    name: Apple target static libraries
+    runs-on: macos-14
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: ${{ inputs.ios_deployment_target }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ inputs.macos_deployment_target }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install protoc
+        run: |
+          set -euo pipefail
+          version="${{ inputs.protoc_version }}"
+          case "$(uname -m)" in
+            arm64) arch=aarch_64 ;;
+            x86_64) arch=x86_64 ;;
+            *) echo "unsupported architecture: $(uname -m)"; exit 1 ;;
+          esac
+          url="https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-osx-${arch}.zip"
+          mkdir -p "$RUNNER_TEMP/protoc"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/protoc.zip"
+          unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          "$RUNNER_TEMP/protoc/bin/protoc" --version
+          echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
+
+      - name: Add the Apple targets
+        run: |
+          set -euo pipefail
+          rustup target add \
+            aarch64-apple-ios \
+            aarch64-apple-ios-sim \
+            x86_64-apple-ios \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin
+          rustup target list --installed
+
+      - name: Build the static libraries
+        run: |
+          set -euo pipefail
+          mkdir -p archives
+          for triple in \
+            aarch64-apple-ios \
+            aarch64-apple-ios-sim \
+            x86_64-apple-ios \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin
+          do
+            echo "=== $triple ==="
+            cargo build --release --locked --target "$triple"
+            archive="target/$triple/release/libe2ee_crypto_core.a"
+            test -f "$archive"
+            cp "$archive" "archives/libe2ee_crypto_core-$triple.a"
+          done
+
+      - name: Record the size evidence
+        run: |
+          set -uo pipefail
+          mkdir -p evidence
+          {
+            echo "# Apple static library evidence"
+            echo
+            echo "This is an input to ADR 0029 G4, not a G4 pass."
+            echo
+            echo "sha: $(git rev-parse HEAD)"
+            echo "signing: none, the archives are unsigned"
+            echo "distribution: workflow artifact only"
+            echo
+            echo "## sizes"
+            echo
+            echo "| triple | bytes | sha256 |"
+            echo "|---|---|---|"
+            for f in archives/*.a; do
+              triple="$(basename "$f" .a | sed 's/^libe2ee_crypto_core-//')"
+              echo "| $triple | $(stat -f%z "$f") | $(shasum -a 256 "$f" | awk '{print $1}') |"
+            done
+            echo
+            echo "## lipo"
+            for f in archives/*.a; do
+              echo "- $(basename "$f"): $(lipo -info "$f" 2>&1)"
+            done
+            echo
+            echo "## pinned libsignal revision"
+            grep -A3 'name = "libsignal-protocol"' Cargo.lock || true
+            echo
+            echo "## protoc used by the prost-build build scripts"
+            protoc --version 2>&1 || true
+            echo
+            echo "## rustc"
+            rustc --version 2>&1 || true
+          } > evidence/apple-archives.md
+          cat evidence/apple-archives.md
+
+      - name: Upload the archives and the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crypto-core-apple-staticlibs
+          path: |
+            archives/
+            evidence/
+          if-no-files-found: error
