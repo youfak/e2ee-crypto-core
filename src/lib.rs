@@ -19,6 +19,11 @@ pub mod ed25519;
 pub mod error;
 pub mod ffi;
 pub mod rng;
+// Signal Protocol 1:1 sessions (libsignal) are native-only in this slice: the
+// libsignal dependency graph needs a wasm randomness backend before it can be
+// built for wasm32-unknown-unknown, and that choice is not made here.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod signal;
 
 pub use aead::{open, seal, AEAD_KEY_LEN, AEAD_NONCE_LEN, AEAD_TAG_LEN};
 pub use attachment::{

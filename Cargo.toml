@@ -61,6 +61,29 @@ ed25519-dalek = { version = "2", default-features = false, features = ["fast", "
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.2"
 
+# Signal Protocol (1:1) session core, native only in this slice.
+#
+# libsignal is not published on crates.io. The dependency is the official
+# signalapp repository pinned to a full commit SHA (ADR 0002 section 8 item 3),
+# and Cargo.lock is committed so the build is reproducible. It is AGPL-3.0-only
+# (see NOTICE); its transitive workspace dependency spqr is pinned by upstream
+# to tag v1.7.1. Upgrading the rev requires re-running the regression gate
+# described in UPSTREAM_LIBSIGNAL.md; changing the version string alone is not
+# enough.
+#
+# The dependency is target-gated to non-wasm targets because the libsignal
+# dependency graph cannot build for wasm32-unknown-unknown without choosing a
+# randomness backend, and that decision (DEC-32) is outside this slice. src/
+# signal.rs is gated identically, so the wasm32 build of this crate does not
+# pull libsignal at all.
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "8e12b1526f34313ca1d5a59dcea355e47caecde8" }
+
+# Only the rand 0.9 traits are used, to adapt this crate's own randomness source
+# (src/rng.rs) to the CSPRNG parameter libsignal's API requires. No key or
+# protocol code uses rand directly. The same rand 0.9.5 is already in
+# libsignal's dependency closure, so this adds no new package version.
+rand = { version = "0.9", default-features = false }
+
 [dev-dependencies]
 # Test-only dependencies. They are used by integration tests and probes and
 # never enter the library artifact, the published dependency set or NOTICE.
