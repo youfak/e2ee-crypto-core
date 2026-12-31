@@ -261,7 +261,11 @@ pass unnoticed.
   pre-key state is consumed and the same ciphertext can be retried with a
   larger buffer. A decrypted plaintext is never longer than its ciphertext, so
   `out_cap >= ciphertext_len` is always sufficient; the post-decryption length
-  check remains only as a defensive guard.
+  check remains only as a defensive guard. This capacity pre-check runs before
+  the handle and `kind` validation, so a call that combines an unknown or
+  released handle, or an invalid `kind`, with `out_cap < ciphertext_len`
+  reports `E2EE_ERR_BUFFER_TOO_SMALL` rather than `E2EE_ERR_INVALID_HANDLE` or
+  `E2EE_ERR_SIGNAL_INVALID_MESSAGE`.
 * Otherwise `e2ee_core_signal_open` pre-wipes the entire output buffer and sets
   `*out_len = 0` before doing work, so every failure (including invalid kind,
   malformed ciphertext, failed authentication, the defensive post-decrypt

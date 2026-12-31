@@ -592,13 +592,17 @@ fn undersized_open_buffer_reports_too_small_without_consuming_state() {
     let (kind, ciphertext) = seal(bob, "alice", 1, plaintext, NOW_MS).expect("bob seal");
     let guard = 16usize;
 
-    // Zero capacity must fail without touching anything past out_cap.
+    // Zero capacity must fail without writing a single byte. With
+    // out_cap == 0 the guard bytes start at index 0, so the whole allocation
+    // must still hold the sentinel; out[guard..] would be an empty slice and
+    // would prove nothing.
     let (status, out_len, out) = open_with_capacity(alice, "bob", 1, kind, &ciphertext, 0, guard);
     assert_eq!(status, E2EE_ERR_BUFFER_TOO_SMALL);
     assert_eq!(out_len, 0);
+    assert_eq!(out.len(), guard);
     assert!(
-        out[guard..].iter().all(|byte| *byte == 0xAA),
-        "nothing may be written past out_cap"
+        out.iter().all(|byte| *byte == 0xAA),
+        "a zero-capacity open must not write a single byte"
     );
 
     // One byte short of ciphertext_len: the whole buffer is zeroed, nothing
