@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>libsignal wasm_js probe</title></head>
+<body>
+<pre id="out">running</pre>
+<script type="module">
+const out = document.getElementById('out');
+try {
+  let rngCalls = 0;
+  let rngBytes = 0;
+  const original = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  globalThis.crypto.getRandomValues = (view) => {
+    rngCalls++;
+    rngBytes += view.length ?? view.byteLength ?? 0;
+    return original(view);
+  };
+  const mod = await import('/pkg/libsignal_wasm_js_probe.js');
+  await mod.default({ module_or_path: '/pkg/libsignal_wasm_js_probe_bg.wasm' });
+  const result = mod.probe_libsignal_roundtrip();
+  const ok = result === 0 && rngCalls > 0;
+  out.textContent = (ok ? 'BROWSER_RESULT: ' : 'BROWSER_ERROR: ') +
+    JSON.stringify({ result, rngCalls, rngBytes, ok });
+} catch (e) {
+  out.textContent = 'BROWSER_ERROR: ' + (e && e.message ? e.message : String(e));
+}
+</script>
+</body>
+</html>

@@ -78,6 +78,6 @@ BROWSER_RESULT: {"result":0,"rngCalls":107,"rngBytes":832,"ok":true,"status":"LI
 
 - 官方是否接受/支持 wasm32：否（未见任何 wasm 适配；上游仅支持 native 绑定）。
 - 持久化/崩溃恢复、SessionRecord 序列化重载、多设备、SPQR 状态恢复、sealed sender（rayon）。
-- 未测试 \`wasm_js\` 后端在 libsignal 上的构建/运行（仅测试了 custom 宿主随机源方案）。
+- ~~未测试 \`wasm_js\` 后端在 libsignal 上的构建/运行~~ —— **已于 2026-12-31 完成**，见 \`../libsignal-wasm-js/RESULT.md\`（DEC-32 指定的 Web 生产随机源路径；本 \`custom\` 探针仅作可行性证据，**不得作为生产路径**）。
 - 未测试 wasm 端与 native 端之间交换 libsignal 密文的互操作。
 - 未评估生产体积（1.60 MB 未压缩）与性能。

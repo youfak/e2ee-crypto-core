@@ -1,0 +1,37 @@
+[workspace]
+
+[package]
+name = "libsignal-wasm-js-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# DEC-32: the Web production randomness source is getrandom's `wasm_js` backend,
+# which calls the browser Web Crypto CSPRNG through wasm-bindgen. The `custom`
+# backend exercised by ../libsignal-wasm is a feasibility probe only and must
+# never become a production path alongside this one.
+#
+# libsignal is pinned to the same full commit as ../libsignal-wasm.
+
+[dependencies]
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "8e12b1526f34313ca1d5a59dcea355e47caecde8" }
+rand = "=0.9.5"
+wasm-bindgen = "=0.2.131"
+
+# libsignal's dependency closure contains two getrandom versions: 0.3.4 (via
+# rand_core 0.9.5 / rand / libsignal / spqr) and 0.4.4 (via crypto-common 0.2.2
+# and the RustCrypto AEAD stack). Cargo unifies features per version, so both
+# must be named here for every user in the graph to select the Web Crypto
+# backend. No crate in the closure enables the `custom` feature.
+#
+# DEC-32 requires the feature to be enabled only for the Web build target, so
+# these are declared under a target-specific section instead of [dependencies]:
+# a Native build of this crate must not pull `wasm_js` at all. The cfg matches
+# the condition under which both getrandom versions select their `wasm_js`
+# backend (wasm32 with target_os unknown/none, i.e. wasm32-unknown-unknown).
+[target.'cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))'.dependencies]
+getrandom_04 = { package = "getrandom", version = "=0.4.4", features = ["wasm_js"] }
+getrandom_03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
