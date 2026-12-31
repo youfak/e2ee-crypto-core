@@ -54,6 +54,14 @@ in a mixed Go/Rust process.
 | -15 | `E2EE_ERR_REGISTRY_POISONED` | The key registry lock was poisoned by a previous panic |
 | -16 | `E2EE_ERR_INVALID_FORMAT` | An attachment container is malformed: wrong magic, unsupported version, truncated structure, or a framing that does not add up |
 | -17 | `E2EE_ERR_INVALID_CHUNK_SIZE` | A chunk size is outside the supported range |
+| -18 | `E2EE_ERR_SIGNAL_INVALID_ADDRESS` | A Signal account id or device id is invalid |
+| -19 | `E2EE_ERR_SIGNAL_INVALID_BUNDLE` | A Signal pre-key bundle is malformed or fails validation |
+| -20 | `E2EE_ERR_SIGNAL_INVALID_MESSAGE` | A Signal message is malformed or has an unsupported kind |
+| -21 | `E2EE_ERR_SIGNAL_SESSION_NOT_FOUND` | No usable Signal session exists for the remote address |
+| -22 | `E2EE_ERR_SIGNAL_UNTRUSTED_IDENTITY` | The remote Signal identity is not trusted |
+| -23 | `E2EE_ERR_SIGNAL_DECRYPTION_FAILED` | A Signal message could not be decrypted |
+| -24 | `E2EE_ERR_SIGNAL_PROTOCOL_FAILURE` | Any other Signal protocol operation failed |
+| -25 | `E2EE_ERR_SIGNAL_INVALID_TIMESTAMP` | A timestamp is negative or outside the representable range |
 
 `E2EE_ERR_AEAD_FAILURE` deliberately covers both "tag mismatch" and "ciphertext
 shorter than the tag". Distinguishing them would tell an attacker how close a
@@ -135,6 +143,89 @@ The container does not bind itself to a conversation, a sender or an attachment
 id: that binding is the caller's job, passed as associated data. An empty AAD
 is accepted and loses that binding.
 
+## Signal 1:1 sessions (native only)
+
+Native targets (`cfg(not(target_arch = "wasm32"))`) export a C ABI over
+`crate::signal` and the pinned `libsignal-protocol`. Every key agreement,
+ratchet, signature, encryption and decryption is performed by libsignal; this
+crate only marshals arguments and validates the bundle blob. There is no
+private identity key export and no persistence: device state lives in memory
+and disappears on release. ABI version remains 1.
+
+`SignalError` maps to the status codes as follows: `InvalidDeviceId` → -18;
+`InvalidTimestamp` → -25; `InvalidIdentityKey`, `InvalidPreKeyBundle` and
+`SignatureInvalid` → -19; `UntrustedIdentity` → -22; `SessionNotFound` → -21;
+`InvalidMessage` → -20; `DecryptionFailed` → -23; `ProtocolFailure` → -24.
+`DecryptionFailed` collapses MAC failure, replay and bad key material, so a
+caller cannot distinguish them.
+
+| Function | Meaning |
+|---|---|
+| `e2ee_core_signal_device_new(account, account_len, device_id, out_handle)` | Creates a device with a fresh identity key and a library-generated registration id. `device_id` must be `1..=127`; otherwise `E2EE_ERR_SIGNAL_INVALID_ADDRESS`. |
+| `e2ee_core_signal_device_release(handle)` | Releases a handle and drops its device state under the registry write lock. Unknown or already released handles return `E2EE_ERR_INVALID_HANDLE`. |
+| `e2ee_core_signal_identity_public_key(handle, out, out_cap, out_len)` | Writes the serialized public identity key. |
+| `e2ee_core_signal_pre_key_bundle_generate(handle, now_ms, pre_key_id, signed_pre_key_id, kyber_pre_key_id, out, out_cap, out_len)` | Generates and stores pre-keys and writes the encoded public bundle blob. A too-small `out_cap` returns `E2EE_ERR_BUFFER_TOO_SMALL` and writes the required length into `*out_len`. |
+| `e2ee_core_signal_session_initiate(handle, remote_account, remote_account_len, remote_device_id, bundle, bundle_len, now_ms)` | Initiates a session from a peer's bundle blob. |
+| `e2ee_core_signal_seal(handle, remote_account, remote_account_len, remote_device_id, plaintext, plaintext_len, now_ms, out, out_cap, out_len, out_kind)` | Encrypts `plaintext`. On success `*out_kind` is 1 for PreKey or 2 for Whisper. Too-small `out_cap` returns `E2EE_ERR_BUFFER_TOO_SMALL` and writes the required length into `*out_len` while clearing `*out_kind` to 0. |
+| `e2ee_core_signal_open(handle, remote_account, remote_account_len, remote_device_id, kind, ciphertext, ciphertext_len, out, out_cap, out_len)` | Decrypts a message; `kind` must be 1 or 2, otherwise `E2EE_ERR_SIGNAL_INVALID_MESSAGE`. Every failure wipes the whole `out_cap` buffer, sets `*out_len = 0` and returns a status code. |
+
+### Handles and concurrency
+
+A Signal device handle is a positive integer starting at 1 and never reused,
+with the same rules as the Ed25519 handle registry: an unknown or released
+handle returns `E2EE_ERR_INVALID_HANDLE`, and a poisoned registry lock returns
+`E2EE_ERR_REGISTRY_POISONED`. Each device is held in its own `Mutex`, so calls
+on one device are serialised while different devices may proceed concurrently.
+The host must not release a handle while another call is using it.
+
+### Registration id
+
+`e2ee_core_signal_device_new` does not accept a registration id from the
+caller. It generates one from `crate::rng` in the range `1..=16383` (non-zero
+14-bit): libsignal's `InMemSignalProtocolStore::new` accepts any `u32` and
+exposes no registration-id generator, while libsignal's `sealed_sender.rs`
+states `VALID_REGISTRATION_ID_MASK = 0x3FFF` ("Valid registration IDs fit in
+14 bits"). Two CSPRNG bytes are masked to 14 bits; a zero candidate is
+rejected and resampled for at most 32 attempts, after which the call fails
+with `E2EE_ERR_RNG_FAILURE`.
+
+### Pre-key bundle blob encoding (version 1)
+
+All integers are little-endian. Total size must not exceed 65536 bytes
+(64 KiB).
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | `version` (must be 1) |
+| 1 | 4 | `registration_id` (`u32`) |
+| 5 | 1 | `device_id` (`u8`, `1..=127`) |
+| 6 | 4 | `pre_key_id` (`u32`) |
+| 10 | 4 | `signed_pre_key_id` (`u32`) |
+| 14 | 4 | `kyber_pre_key_id` (`u32`) |
+| 18 | ... | 6 length-prefixed fields: each `u32 len` followed by `len` bytes, in this fixed order: `identity_key`, `pre_key_public`, `signed_pre_key_public`, `signed_pre_key_signature`, `kyber_pre_key_public`, `kyber_pre_key_signature` |
+
+The parser rejects version != 1, any field length that runs past its input or
+overflows, inputs larger than 65536 bytes, a `device_id` outside `1..=127`,
+and any trailing bytes. Every parse failure returns
+`E2EE_ERR_SIGNAL_INVALID_BUNDLE`; a bundle whose signatures do not verify is
+reported with the same code.
+
+### Failure semantics
+
+* A negative or unrepresentable `now_ms` returns
+  `E2EE_ERR_SIGNAL_INVALID_TIMESTAMP`.
+* `e2ee_core_signal_seal` and `e2ee_core_signal_pre_key_bundle_generate` are
+  stateful: a sizing call with a too-small buffer has already generated keys
+  or advanced the ratchet. For bundle generation the retry at the same ids
+  replaces the stored records with the returned bundle; for `seal` the retry
+  produces a fresh ciphertext that must be the one sent.
+* `e2ee_core_signal_open` pre-wipes the entire output buffer and sets
+  `*out_len = 0` before doing work, so every failure (including invalid kind,
+  malformed ciphertext, failed authentication, buffer too small, or a caught
+  panic) leaves only zeros and reports no plaintext. Because `*out_len` is 0 on
+  every failure, a too-small buffer cannot report a required length; the caller
+  must provide enough capacity on the first call.
+
 ## Guarantees
 
 1. **No secret in an error path.** No entry point logs, formats or returns key
@@ -177,7 +268,8 @@ concurrently on the same output buffer.
 
 ## Not in this crate
 
-The key schedule, the ratchet, the group state and the session lifecycle are out
-of scope here. They are decided by ADR 0002 (task T1.4) and implemented in
-later phases. The device identity keys of ADR 0004 and the attachment container
-of AGENTS.md section 16 are in scope and are described above.
+The group state and the full session lifecycle are out of scope here. The
+device identity keys of ADR 0004, the attachment container of AGENTS.md section
+16 and the native-only Signal 1:1 session adapter described above are in scope.
+The Signal adapter keeps in-memory stores only; persistence, private identity
+key export, multi-device and group state remain later work.

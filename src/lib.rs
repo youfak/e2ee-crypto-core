@@ -24,6 +24,9 @@ pub mod rng;
 // built for wasm32-unknown-unknown, and that choice is not made here.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod signal;
+// Handle registry, bundle codec and error mapping for the Signal C ABI.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod signal_handle;
 
 pub use aead::{open, seal, AEAD_KEY_LEN, AEAD_NONCE_LEN, AEAD_TAG_LEN};
 pub use attachment::{

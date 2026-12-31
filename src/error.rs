@@ -43,6 +43,22 @@ pub const E2EE_ERR_REGISTRY_POISONED: i32 = -15;
 pub const E2EE_ERR_INVALID_FORMAT: i32 = -16;
 /// A chunk size is outside the supported range.
 pub const E2EE_ERR_INVALID_CHUNK_SIZE: i32 = -17;
+/// A Signal account id or device id is invalid.
+pub const E2EE_ERR_SIGNAL_INVALID_ADDRESS: i32 = -18;
+/// A Signal pre-key bundle is malformed or fails validation.
+pub const E2EE_ERR_SIGNAL_INVALID_BUNDLE: i32 = -19;
+/// A Signal message is malformed or has an unsupported kind.
+pub const E2EE_ERR_SIGNAL_INVALID_MESSAGE: i32 = -20;
+/// No usable Signal session exists for the remote address.
+pub const E2EE_ERR_SIGNAL_SESSION_NOT_FOUND: i32 = -21;
+/// The remote Signal identity is not trusted.
+pub const E2EE_ERR_SIGNAL_UNTRUSTED_IDENTITY: i32 = -22;
+/// A Signal message could not be decrypted.
+pub const E2EE_ERR_SIGNAL_DECRYPTION_FAILED: i32 = -23;
+/// Any other Signal protocol operation failed.
+pub const E2EE_ERR_SIGNAL_PROTOCOL_FAILURE: i32 = -24;
+/// A timestamp is negative or outside the representable range.
+pub const E2EE_ERR_SIGNAL_INVALID_TIMESTAMP: i32 = -25;
 
 /// Error type of the safe Rust API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +80,14 @@ pub enum Error {
     RegistryPoisoned,
     InvalidFormat,
     InvalidChunkSize(usize),
+    SignalInvalidAddress,
+    SignalInvalidBundle,
+    SignalInvalidMessage,
+    SignalSessionNotFound,
+    SignalUntrustedIdentity,
+    SignalDecryptionFailed,
+    SignalProtocolFailure,
+    SignalInvalidTimestamp,
 }
 
 impl Error {
@@ -87,6 +111,14 @@ impl Error {
             Error::RegistryPoisoned => E2EE_ERR_REGISTRY_POISONED,
             Error::InvalidFormat => E2EE_ERR_INVALID_FORMAT,
             Error::InvalidChunkSize(_) => E2EE_ERR_INVALID_CHUNK_SIZE,
+            Error::SignalInvalidAddress => E2EE_ERR_SIGNAL_INVALID_ADDRESS,
+            Error::SignalInvalidBundle => E2EE_ERR_SIGNAL_INVALID_BUNDLE,
+            Error::SignalInvalidMessage => E2EE_ERR_SIGNAL_INVALID_MESSAGE,
+            Error::SignalSessionNotFound => E2EE_ERR_SIGNAL_SESSION_NOT_FOUND,
+            Error::SignalUntrustedIdentity => E2EE_ERR_SIGNAL_UNTRUSTED_IDENTITY,
+            Error::SignalDecryptionFailed => E2EE_ERR_SIGNAL_DECRYPTION_FAILED,
+            Error::SignalProtocolFailure => E2EE_ERR_SIGNAL_PROTOCOL_FAILURE,
+            Error::SignalInvalidTimestamp => E2EE_ERR_SIGNAL_INVALID_TIMESTAMP,
         }
     }
 }
@@ -112,6 +144,14 @@ impl fmt::Display for Error {
             Error::RegistryPoisoned => f.write_str("key registry poisoned"),
             Error::InvalidFormat => f.write_str("invalid attachment format"),
             Error::InvalidChunkSize(n) => write!(f, "invalid chunk size {n}"),
+            Error::SignalInvalidAddress => f.write_str("invalid signal address"),
+            Error::SignalInvalidBundle => f.write_str("invalid signal pre key bundle"),
+            Error::SignalInvalidMessage => f.write_str("invalid signal message"),
+            Error::SignalSessionNotFound => f.write_str("signal session not found"),
+            Error::SignalUntrustedIdentity => f.write_str("untrusted signal identity"),
+            Error::SignalDecryptionFailed => f.write_str("signal decryption failed"),
+            Error::SignalProtocolFailure => f.write_str("signal protocol failure"),
+            Error::SignalInvalidTimestamp => f.write_str("invalid signal timestamp"),
         }
     }
 }

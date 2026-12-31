@@ -195,7 +195,10 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn protocol_address(account_id: &str, device_id: u32) -> Result<ProtocolAddress, SignalError> {
+pub(crate) fn protocol_address(
+    account_id: &str,
+    device_id: u32,
+) -> Result<ProtocolAddress, SignalError> {
     let device_id = u8::try_from(device_id).map_err(|_| SignalError::InvalidDeviceId)?;
     let device_id = DeviceId::new(device_id).map_err(|_| SignalError::InvalidDeviceId)?;
     Ok(ProtocolAddress::new(account_id.to_owned(), device_id))
@@ -242,8 +245,8 @@ impl ExportedPreKeyBundle {
     /// bundle is used in [`SignalDevice::initiate_session`].
     pub fn to_pre_key_bundle(&self) -> Result<PreKeyBundle, SignalError> {
         let device_id = DeviceId::new(self.device_id).map_err(|_| SignalError::InvalidDeviceId)?;
-        let identity_key =
-            IdentityKey::decode(&self.identity_key).map_err(|_| SignalError::InvalidPreKeyBundle)?;
+        let identity_key = IdentityKey::decode(&self.identity_key)
+            .map_err(|_| SignalError::InvalidPreKeyBundle)?;
         let pre_key_public = PublicKey::deserialize(&self.pre_key_public)
             .map_err(|_| SignalError::InvalidPreKeyBundle)?;
         let signed_pre_key_public = PublicKey::deserialize(&self.signed_pre_key_public)
@@ -311,11 +314,15 @@ impl SignalDevice {
     ///
     /// `device_id` must be in `1..=127`; `registration_id` is stored as the
     /// local registration id libsignal embeds in PreKey messages.
-    pub fn new(account_id: &str, device_id: u32, registration_id: u32) -> Result<Self, SignalError> {
+    pub fn new(
+        account_id: &str,
+        device_id: u32,
+        registration_id: u32,
+    ) -> Result<Self, SignalError> {
         let address = protocol_address(account_id, device_id)?;
         let identity = IdentityKeyPair::generate(&mut ProtocolCsprng);
-        let store = InMemSignalProtocolStore::new(identity, registration_id)
-            .map_err(map_protocol_error)?;
+        let store =
+            InMemSignalProtocolStore::new(identity, registration_id).map_err(map_protocol_error)?;
         Ok(Self {
             address,
             registration_id,
@@ -334,8 +341,8 @@ impl SignalDevice {
         let address = protocol_address(account_id, device_id)?;
         let identity = IdentityKeyPair::try_from(identity_key_pair)
             .map_err(|_| SignalError::InvalidIdentityKey)?;
-        let store = InMemSignalProtocolStore::new(identity, registration_id)
-            .map_err(map_protocol_error)?;
+        let store =
+            InMemSignalProtocolStore::new(identity, registration_id).map_err(map_protocol_error)?;
         Ok(Self {
             address,
             registration_id,
@@ -409,17 +416,20 @@ impl SignalDevice {
             &kyber_pre_key_signature,
         );
 
-        block_on(self.store.save_pre_key(PreKeyId::from(pre_key_id), &pre_key_record))
-            .map_err(map_protocol_error)?;
+        block_on(
+            self.store
+                .save_pre_key(PreKeyId::from(pre_key_id), &pre_key_record),
+        )
+        .map_err(map_protocol_error)?;
         block_on(self.store.save_signed_pre_key(
             SignedPreKeyId::from(signed_pre_key_id),
             &signed_pre_key_record,
         ))
         .map_err(map_protocol_error)?;
-        block_on(self.store.save_kyber_pre_key(
-            KyberPreKeyId::from(kyber_pre_key_id),
-            &kyber_pre_key_record,
-        ))
+        block_on(
+            self.store
+                .save_kyber_pre_key(KyberPreKeyId::from(kyber_pre_key_id), &kyber_pre_key_record),
+        )
         .map_err(map_protocol_error)?;
 
         Ok(ExportedPreKeyBundle {

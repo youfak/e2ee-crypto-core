@@ -38,7 +38,10 @@ fn two_in_memory_devices_round_trip() {
         .expect("pre key bundle");
     assert_eq!(bundle.device_id, 1);
     assert_eq!(bundle.registration_id, 2002);
-    assert_eq!(bundle.identity_key, bob.identity_public_key().expect("identity"));
+    assert_eq!(
+        bundle.identity_key,
+        bob.identity_public_key().expect("identity")
+    );
 
     alice
         .initiate_session(&bob_address, &bundle, now())
@@ -55,9 +58,7 @@ fn two_in_memory_devices_round_trip() {
     assert_eq!(opened, plaintext);
 
     let reply = b"reply from bob to alice";
-    let sealed_reply = bob
-        .seal(&alice_address, reply, now())
-        .expect("bob seal");
+    let sealed_reply = bob.seal(&alice_address, reply, now()).expect("bob seal");
     assert_eq!(sealed_reply.kind(), SignalMessageKind::Whisper);
     assert_eq!(
         alice.open(&bob_address, &sealed_reply).expect("alice open"),
@@ -100,7 +101,8 @@ fn repeated_initiation_does_not_break_existing_conversation() {
         .expect("seal after duplicate initiate");
     assert_eq!(first.kind(), SignalMessageKind::PreKey);
     assert_eq!(
-        bob.open(&alice_address, &first).expect("open after duplicate initiate"),
+        bob.open(&alice_address, &first)
+            .expect("open after duplicate initiate"),
         b"after duplicate initiate"
     );
     let reply = bob
@@ -124,14 +126,17 @@ fn repeated_initiation_does_not_break_existing_conversation() {
         .expect("seal after re-initiate");
     assert_eq!(after.kind(), SignalMessageKind::PreKey);
     assert_eq!(
-        bob.open(&alice_address, &after).expect("open after re-initiate"),
+        bob.open(&alice_address, &after)
+            .expect("open after re-initiate"),
         b"after re-initiate"
     );
     let reply_after = bob
         .seal(&alice_address, b"reply after re-initiate", now())
         .expect("reply after re-initiate");
     assert_eq!(
-        alice.open(&bob_address, &reply_after).expect("open reply after re-initiate"),
+        alice
+            .open(&bob_address, &reply_after)
+            .expect("open reply after re-initiate"),
         b"reply after re-initiate"
     );
 }
@@ -223,21 +228,20 @@ fn tampered_ciphertext_fails_without_plaintext() {
         .expect("initiate");
 
     let marker = b"sensitive-plaintext-marker";
-    let sealed = alice
-        .seal(&bob_address, marker, now())
-        .expect("alice seal");
-    let tampered = SealedSignalMessage::from_parts(
-        sealed.kind(),
-        tamper_last_byte(sealed.bytes().to_vec()),
-    );
-    let err = bob.open(&alice_address, &tampered).expect_err("tampered prekey must fail");
+    let sealed = alice.seal(&bob_address, marker, now()).expect("alice seal");
+    let tampered =
+        SealedSignalMessage::from_parts(sealed.kind(), tamper_last_byte(sealed.bytes().to_vec()));
+    let err = bob
+        .open(&alice_address, &tampered)
+        .expect_err("tampered prekey must fail");
     assert_eq!(err, SignalError::DecryptionFailed);
     let rendered = format!("{err}");
     assert!(!rendered.contains("sensitive-plaintext-marker"));
 
     // A failure must not consume the usable message: the untampered one opens.
     assert_eq!(
-        bob.open(&alice_address, &sealed).expect("untampered prekey"),
+        bob.open(&alice_address, &sealed)
+            .expect("untampered prekey"),
         marker
     );
 
@@ -246,10 +250,8 @@ fn tampered_ciphertext_fails_without_plaintext() {
     let reply = bob
         .seal(&alice_address, reply_marker, now())
         .expect("bob seal");
-    let tampered_reply = SealedSignalMessage::from_parts(
-        reply.kind(),
-        tamper_last_byte(reply.bytes().to_vec()),
-    );
+    let tampered_reply =
+        SealedSignalMessage::from_parts(reply.kind(), tamper_last_byte(reply.bytes().to_vec()));
     let err = alice
         .open(&bob_address, &tampered_reply)
         .expect_err("tampered whisper must fail");
@@ -274,8 +276,8 @@ fn identity_key_pair_serialization_round_trip() {
     let bytes = original
         .serialize_identity_key_pair()
         .expect("serialize identity");
-    let restored = SignalDevice::from_identity_serialized("alice", 1, 1001, &bytes)
-        .expect("restore identity");
+    let restored =
+        SignalDevice::from_identity_serialized("alice", 1, 1001, &bytes).expect("restore identity");
     assert_eq!(
         original.identity_public_key().expect("original identity"),
         restored.identity_public_key().expect("restored identity")
