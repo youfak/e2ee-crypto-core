@@ -8,7 +8,14 @@
 //!
 //! # Scope and limits of this slice
 //!
-//! * In-memory only: nothing is persisted, reloaded or crash-recovered.
+//! * Device state can be exported as an opaque, versioned snapshot and
+//!   restored from it ([`MlsDevice::snapshot`] / [`MlsDevice::from_snapshot`]).
+//!   A snapshot carries no integrity protection of its own: it holds group
+//!   secrets and private key material, so the host must store it inside the
+//!   encrypted, authenticated state store. Restoring an older snapshot yields
+//!   a stale device that can no longer read newer epochs; detecting that
+//!   rollback is the host's job, this module only refuses to half-apply a
+//!   malformed snapshot.
 //! * Native targets only (`#[cfg(not(target_arch = "wasm32"))]`). No wasm32 MLS
 //!   path is provided or verified.
 //! * No C ABI export, no Go binding, no `MLSProvider` integration and no
@@ -25,17 +32,18 @@
 //!   OpenMLS does not cover the crypto or storage provider.
 
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::RwLock;
 
 use openmls::{
     credentials::{BasicCredential, CredentialWithKey},
     framing::{MlsMessageBodyIn, MlsMessageIn, ProcessedMessageContent, ProtocolMessage},
     group::{GroupId, MlsGroup, MlsGroupJoinConfig, StagedWelcome},
-    key_packages::KeyPackage,
-    prelude::{Ciphersuite, LeafNodeParameters, OpenMlsProvider, SignatureScheme},
+    key_packages::{KeyPackage, KeyPackageIn},
+    prelude::{Ciphersuite, LeafNodeParameters, OpenMlsProvider, ProtocolVersion, SignatureScheme},
 };
 use openmls_basic_credential::SignatureKeyPair;
-use openmls_rust_crypto::OpenMlsRustCrypto;
+use openmls_rust_crypto::{MemoryStorage, RustCrypto};
 use tls_codec::{Deserialize, Serialize};
 
 /// The single MLS ciphersuite used by this slice.
@@ -71,6 +79,9 @@ pub enum MlsError {
     UnsupportedMessage,
     /// Any other MLS protocol operation failed, without detail.
     ProtocolFailure,
+    /// A persisted device snapshot is malformed, of another version, or does
+    /// not contain the state it claims to contain.
+    InvalidState,
 }
 
 impl fmt::Display for MlsError {
@@ -87,12 +98,124 @@ impl fmt::Display for MlsError {
             MlsError::MessageRejected => "mls message rejected",
             MlsError::UnsupportedMessage => "unsupported mls message kind",
             MlsError::ProtocolFailure => "mls protocol operation failed",
+            MlsError::InvalidState => "mls device snapshot is invalid",
         })
     }
 }
 
 impl std::error::Error for MlsError {}
 
+/// Versioned snapshot framing.
+///
+/// The framing is deliberately boring: a magic, a version, length-prefixed
+/// fields and a strict "no trailing bytes" rule. It carries no integrity
+/// protection of its own — a snapshot holds group secrets and private key
+/// material, so the host must store it inside the encrypted, authenticated
+/// state store. What this module guarantees is that a malformed, truncated,
+/// padded or foreign-version snapshot is rejected instead of being
+/// half-applied.
+const SNAPSHOT_MAGIC: [u8; 4] = *b"E2ML";
+/// Version of the snapshot framing written by [`MlsDevice::snapshot`].
+const SNAPSHOT_VERSION: u16 = 1;
+/// Upper bound for an accepted snapshot, so a hostile length prefix cannot
+/// make the importer allocate an arbitrary amount of memory.
+const SNAPSHOT_MAX_LEN: usize = 64 * 1024 * 1024;
+
+/// OpenMLS provider used by this crate.
+///
+/// The cryptography is OpenMLS' own reviewed `RustCrypto`; the storage is
+/// OpenMLS' `MemoryStorage`, whose complete contents this crate exports and
+/// restores. `OpenMlsRustCrypto` keeps its storage field private, so a
+/// provider of our own is required to make persistence possible at all. No
+/// algorithm is implemented here: this type only wires two upstream components
+/// together and adds no key derivation, signature or encryption of its own.
+pub struct MlsProvider {
+    crypto: RustCrypto,
+    storage: MemoryStorage,
+}
+
+impl Default for MlsProvider {
+    fn default() -> Self {
+        Self {
+            crypto: RustCrypto::default(),
+            storage: MemoryStorage::default(),
+        }
+    }
+}
+
+impl OpenMlsProvider for MlsProvider {
+    type CryptoProvider = RustCrypto;
+    type RandProvider = RustCrypto;
+    type StorageProvider = MemoryStorage;
+
+    fn storage(&self) -> &Self::StorageProvider {
+        &self.storage
+    }
+
+    fn crypto(&self) -> &Self::CryptoProvider {
+        &self.crypto
+    }
+
+    fn rand(&self) -> &Self::RandProvider {
+        &self.crypto
+    }
+}
+
+/// Appends a length-prefixed field to a snapshot.
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), MlsError> {
+    let len = u32::try_from(bytes.len()).map_err(|_| MlsError::ProtocolFailure)?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Strict reader over a snapshot.
+///
+/// Every read is bounds-checked against the remaining input before anything is
+/// copied, so a declared length can never drive an allocation on its own.
+struct SnapshotReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> SnapshotReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8], MlsError> {
+        let end = self.pos.checked_add(len).ok_or(MlsError::InvalidState)?;
+        if end > self.data.len() {
+            return Err(MlsError::InvalidState);
+        }
+        let slice = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn u16(&mut self) -> Result<u16, MlsError> {
+        let bytes = self.take(2)?;
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn u32(&mut self) -> Result<u32, MlsError> {
+        let bytes = self.take(4)?;
+        Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    fn bytes(&mut self) -> Result<Vec<u8>, MlsError> {
+        let len = self.u32()? as usize;
+        Ok(self.take(len)?.to_vec())
+    }
+
+    fn finish(self) -> Result<(), MlsError> {
+        if self.pos == self.data.len() {
+            Ok(())
+        } else {
+            Err(MlsError::InvalidState)
+        }
+    }
+}
 /// Parses one MLS wire message and rejects trailing bytes.
 fn deserialize_message(bytes: &[u8]) -> Result<MlsMessageIn, MlsError> {
     let mut slice = bytes;
@@ -200,7 +323,7 @@ impl fmt::Debug for MlsReceived {
 
 /// An in-memory MLS device identity and the groups it belongs to.
 pub struct MlsDevice {
-    provider: OpenMlsRustCrypto,
+    provider: MlsProvider,
     signer: SignatureKeyPair,
     credential: CredentialWithKey,
     identity: Vec<u8>,
@@ -216,7 +339,7 @@ impl MlsDevice {
         if identity.is_empty() {
             return Err(MlsError::InvalidIdentity);
         }
-        let provider = OpenMlsRustCrypto::default();
+        let provider = MlsProvider::default();
         let signer = SignatureKeyPair::new(SignatureScheme::ED25519)
             .map_err(|_| MlsError::ProtocolFailure)?;
         signer
@@ -463,6 +586,203 @@ impl MlsDevice {
             .collect();
         identities.sort();
         Ok(identities)
+    }
+
+    /// Group ids this device currently holds state for, sorted.
+    pub fn group_ids(&self) -> Vec<Vec<u8>> {
+        self.groups.keys().cloned().collect()
+    }
+
+    /// Exports the complete device state as an opaque, versioned snapshot.
+    ///
+    /// The snapshot contains the device identity, the MLS signature key pair,
+    /// every group's state and the private key material needed to join a
+    /// Welcome produced from a KeyPackage this device generated earlier. It
+    /// contains secrets and must therefore be stored by the host inside the
+    /// encrypted, authenticated state store; it never leaves the device in
+    /// this form.
+    ///
+    /// Application plaintext is never part of a snapshot.
+    pub fn snapshot(&self) -> Result<Vec<u8>, MlsError> {
+        let values = self
+            .provider
+            .storage()
+            .values
+            .read()
+            .map_err(|_| MlsError::ProtocolFailure)?;
+        let mut entries: Vec<(&Vec<u8>, &Vec<u8>)> = values.iter().collect();
+        // Deterministic order: an unchanged state must produce an unchanged
+        // snapshot, so the host can compare or deduplicate it.
+        entries.sort_by(|left, right| left.0.cmp(right.0));
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&SNAPSHOT_MAGIC);
+        out.extend_from_slice(&SNAPSHOT_VERSION.to_be_bytes());
+        put_bytes(&mut out, &self.identity)?;
+        put_bytes(&mut out, self.signer.public())?;
+        out.extend_from_slice(
+            &u32::try_from(self.groups.len())
+                .map_err(|_| MlsError::ProtocolFailure)?
+                .to_be_bytes(),
+        );
+        for group_id in self.groups.keys() {
+            put_bytes(&mut out, group_id)?;
+        }
+        out.extend_from_slice(
+            &u32::try_from(entries.len())
+                .map_err(|_| MlsError::ProtocolFailure)?
+                .to_be_bytes(),
+        );
+        for (key, value) in entries {
+            put_bytes(&mut out, key)?;
+            put_bytes(&mut out, value)?;
+        }
+        if out.len() > SNAPSHOT_MAX_LEN {
+            return Err(MlsError::ProtocolFailure);
+        }
+        Ok(out)
+    }
+
+    /// Rebuilds a device from a snapshot produced by [`MlsDevice::snapshot`].
+    ///
+    /// The import is all-or-nothing: a snapshot is rejected as a whole when it
+    /// is malformed, truncated, padded, of another version, contains duplicate
+    /// fields, does not contain the signature key it names, or lists a group
+    /// that either fails to load or does not contain this device as a member.
+    /// A partially restored device is never returned.
+    pub fn from_snapshot(snapshot: &[u8]) -> Result<Self, MlsError> {
+        if snapshot.is_empty() || snapshot.len() > SNAPSHOT_MAX_LEN {
+            return Err(MlsError::InvalidState);
+        }
+
+        let mut reader = SnapshotReader::new(snapshot);
+        if reader.take(SNAPSHOT_MAGIC.len())? != SNAPSHOT_MAGIC {
+            return Err(MlsError::InvalidState);
+        }
+        if reader.u16()? != SNAPSHOT_VERSION {
+            return Err(MlsError::InvalidState);
+        }
+
+        let identity = reader.bytes()?;
+        if identity.is_empty() {
+            return Err(MlsError::InvalidState);
+        }
+        let signature_public_key = reader.bytes()?;
+        if signature_public_key.is_empty() {
+            return Err(MlsError::InvalidState);
+        }
+
+        let group_count = reader.u32()? as usize;
+        let mut group_ids: Vec<Vec<u8>> = Vec::new();
+        for _ in 0..group_count {
+            let group_id = reader.bytes()?;
+            if group_id.is_empty() || group_ids.contains(&group_id) {
+                return Err(MlsError::InvalidState);
+            }
+            group_ids.push(group_id);
+        }
+
+        let entry_count = reader.u32()? as usize;
+        let mut values: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        for _ in 0..entry_count {
+            let key = reader.bytes()?;
+            let value = reader.bytes()?;
+            if values.insert(key, value).is_some() {
+                return Err(MlsError::InvalidState);
+            }
+        }
+        reader.finish()?;
+
+        let provider = MlsProvider {
+            crypto: RustCrypto::default(),
+            storage: MemoryStorage {
+                values: RwLock::new(values),
+            },
+        };
+
+        let signer = SignatureKeyPair::read(
+            provider.storage(),
+            &signature_public_key,
+            SignatureScheme::ED25519,
+        )
+        .ok_or(MlsError::InvalidState)?;
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(identity.clone()).into(),
+            signature_key: signer.public().into(),
+        };
+
+        let mut groups = BTreeMap::new();
+        for group_id in group_ids {
+            let group = MlsGroup::load(provider.storage(), &GroupId::from_slice(&group_id))
+                .map_err(|_| MlsError::InvalidState)?
+                .ok_or(MlsError::InvalidState)?;
+            // The snapshot must belong to this device: a group whose membership
+            // does not contain our own credential is not ours to restore.
+            if !group
+                .members()
+                .any(|member| member.credential.serialized_content() == identity.as_slice())
+            {
+                return Err(MlsError::InvalidState);
+            }
+            groups.insert(group_id, group);
+        }
+
+        Ok(Self {
+            provider,
+            signer,
+            credential,
+            identity,
+            groups,
+        })
+    }
+}
+
+impl MlsKeyPackage {
+    /// Reads the identity and the signature public key an unvalidated
+    /// KeyPackage claims.
+    ///
+    /// Nothing is verified here: the caller uses this to bind a KeyPackage to
+    /// an authenticated directory entry before spending any key material on
+    /// it. A malformed or padded encoding is rejected.
+    pub fn unverified_identity(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), MlsError> {
+        let mut slice = bytes;
+        let key_package =
+            KeyPackageIn::tls_deserialize(&mut slice).map_err(|_| MlsError::MalformedMessage)?;
+        if !slice.is_empty() {
+            return Err(MlsError::MalformedMessage);
+        }
+        let credential = key_package.unverified_credential();
+        Ok((
+            credential.credential.serialized_content().to_vec(),
+            credential.signature_key.as_slice().to_vec(),
+        ))
+    }
+}
+
+impl MlsDevice {
+    /// Parses and validates a KeyPackage received from another device.
+    ///
+    /// Validation verifies the KeyPackage and leaf node signatures, the
+    /// protocol version, the lifetime and the ciphersuite support. A KeyPackage
+    /// of another ciphersuite is rejected: this core never negotiates one.
+    pub fn key_package_from_bytes(&self, bytes: &[u8]) -> Result<MlsKeyPackage, MlsError> {
+        let mut slice = bytes;
+        let key_package =
+            KeyPackageIn::tls_deserialize(&mut slice).map_err(|_| MlsError::MalformedMessage)?;
+        if !slice.is_empty() {
+            return Err(MlsError::MalformedMessage);
+        }
+        // OpenMLS verifies the KeyPackage and leaf node signatures, the
+        // protocol version, the lifetime and the init/encryption key
+        // separation. A failure here is an authentication failure, not a
+        // formatting one.
+        let key_package = key_package
+            .validate(self.provider.crypto(), ProtocolVersion::Mls10)
+            .map_err(|_| MlsError::MessageRejected)?;
+        if key_package.ciphersuite() != CIPHERSUITE {
+            return Err(MlsError::UnsupportedMessage);
+        }
+        Ok(MlsKeyPackage { key_package })
     }
 }
 

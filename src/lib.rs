@@ -15,6 +15,7 @@
 
 pub mod aead;
 pub mod attachment;
+pub mod attachment_aad;
 pub mod ed25519;
 pub mod error;
 pub mod ffi;
@@ -24,13 +25,20 @@ pub mod rng;
 // built for wasm32-unknown-unknown, and that choice is not made here.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod signal;
+// Persistent, serializable implementations of the libsignal store traits.
+// Native only, for the same reason as `signal`.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod signal_store;
 // Handle registry, bundle codec and error mapping for the Signal C ABI.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod signal_handle;
-// In-memory MLS (RFC 9420) group core over OpenMLS, native-only in this slice.
-// No C ABI export, no provider integration and no persistence.
+// MLS (RFC 9420) group core over OpenMLS, native-only in this slice.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mls;
+// Handle registry and boundary limits for the MLS C ABI. Native only, for the
+// same reason as `mls`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod mls_handle;
 
 pub use aead::{open, seal, AEAD_KEY_LEN, AEAD_NONCE_LEN, AEAD_TAG_LEN};
 pub use attachment::{

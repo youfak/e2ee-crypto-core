@@ -78,6 +78,14 @@ getrandom = "0.2"
 # pull libsignal at all.
 libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "8e12b1526f34313ca1d5a59dcea355e47caecde8" }
 
+# async-trait declares the libsignal store traits. Implementing those traits is
+# how a persistent store is provided at all, so this is a build-time
+# requirement rather than an optional convenience. async-trait 0.1.95 is
+# already in the lock file through libsignal-protocol, so this adds a direct
+# edge to an existing package version and no new package to the graph.
+# License: MIT OR Apache-2.0.
+async-trait = "0.1"
+
 # Only the rand 0.9 traits are used, to adapt this crate's own randomness source
 # (src/rng.rs) to the CSPRNG parameter libsignal's API requires. No key or
 # protocol code uses rand directly. The same rand 0.9.5 is already in

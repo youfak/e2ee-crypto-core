@@ -331,3 +331,38 @@ fn identity_key_pair_serialization_round_trip() {
         Some(SignalError::InvalidDeviceId)
     );
 }
+
+
+#[test]
+fn session_existence_is_reported_without_consuming_ratchet_state() {
+    let mut alice = device("alice", 1, 1001);
+    let mut bob = device("bob", 1, 2002);
+    let alice_address = alice.address().clone();
+    let bob_address = bob.address().clone();
+
+    // Nothing exists before an initiation.
+    assert_eq!(alice.has_session(&bob_address), Ok(false));
+    assert_eq!(bob.has_session(&alice_address), Ok(false));
+
+    let bundle = bob
+        .generate_pre_key_bundle(now(), 1, 2, 3)
+        .expect("pre key bundle");
+    alice
+        .initiate_session(&bob_address, &bundle, now())
+        .expect("initiate");
+
+    // The initiator holds a session; the responder does not until it decrypts.
+    assert_eq!(alice.has_session(&bob_address), Ok(true));
+    assert_eq!(bob.has_session(&alice_address), Ok(false));
+
+    let first = alice.seal(&bob_address, b"first", now()).expect("alice seal");
+    assert_eq!(bob.open(&alice_address, &first).expect("bob open"), b"first");
+    assert_eq!(bob.has_session(&alice_address), Ok(true));
+
+    // Asking must not advance the ratchet: the next message still decrypts.
+    assert_eq!(alice.has_session(&bob_address), Ok(true));
+    let second = alice
+        .seal(&bob_address, b"second", now())
+        .expect("alice seal 2");
+    assert_eq!(bob.open(&alice_address, &second).expect("bob open 2"), b"second");
+}

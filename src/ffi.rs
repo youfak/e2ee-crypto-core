@@ -36,6 +36,8 @@ use crate::error::{Error, E2EE_ERR_BUFFER_TOO_SMALL, E2EE_ERR_NULL_POINTER, E2EE
 // unwinding is unavailable and a panic aborts the instance instead.
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::E2EE_ERR_PANIC;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::mls_handle;
 use crate::rng;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::signal::SignalMessageKind;
@@ -884,6 +886,168 @@ pub unsafe extern "C" fn e2ee_core_signal_seal(
     })
 }
 
+/// Reports whether a session with the remote address already exists.
+///
+/// On success `*out_exists` receives 1 when a session record exists and 0
+/// otherwise. On failure `*out_exists` is 0 and a status code is returned; an
+/// unknown handle returns `E2EE_ERR_INVALID_HANDLE` and a malformed address
+/// returns `E2EE_ERR_SIGNAL_INVALID_ADDRESS`. A null `out_exists` returns
+/// `E2EE_ERR_NULL_POINTER` before anything else happens.
+///
+/// The call reads session state only: it never initiates a session, never
+/// archives an existing one and never advances a ratchet, so a caller may ask
+/// before deciding whether a pre-key bundle is needed.
+///
+/// # Safety
+///
+/// `remote_account` must point to `remote_account_len` readable bytes and
+/// `out_exists` must be a valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_signal_session_exists(
+    handle: u64,
+    remote_account: *const u8,
+    remote_account_len: usize,
+    remote_device_id: u32,
+    out_exists: *mut u8,
+) -> i32 {
+    if out_exists.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_exists = 0;
+        let remote_account = borrow(remote_account, remote_account_len)?;
+        let remote_account =
+            core::str::from_utf8(remote_account).map_err(|_| Error::SignalInvalidAddress)?;
+        let exists = signal_handle::session_exists(handle, remote_account, remote_device_id)?;
+        *out_exists = u8::from(exists);
+        Ok(())
+    })
+}
+
+/// Recreates a Signal device from a state blob produced by
+/// [`e2ee_core_signal_state_export`].
+///
+/// `state` must point to `state_len` readable bytes. A blob bound to another
+/// account or device, of another version, truncated or carrying trailing bytes
+/// returns `E2EE_ERR_SIGNAL_INVALID_STATE`. A null `out_handle` returns
+/// `E2EE_ERR_NULL_POINTER` before anything is loaded.
+///
+/// # Safety
+///
+/// `account` must point to `account_len` readable bytes, `state` must point
+/// to `state_len` readable bytes and `out_handle` must be a valid writable
+/// pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_signal_device_create_from_state(
+    account: *const u8,
+    account_len: usize,
+    device_id: u32,
+    state: *const u8,
+    state_len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    if out_handle.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_handle = 0;
+        let account = borrow(account, account_len)?;
+        let account =
+            core::str::from_utf8(account).map_err(|_| Error::SignalInvalidAddress)?;
+        let state = borrow(state, state_len)?;
+        *out_handle = signal_handle::create_from_state(account, device_id, state)?;
+        Ok(())
+    })
+}
+
+/// Encodes the whole protocol state of `handle` into `out`.
+///
+/// The bytes written contain the identity private key, every session secret
+/// and every pre-key private record. The caller owns them, must place them in
+/// protected storage and must never log them.
+///
+/// Exporting is a pure read: no ratchet, session or pre-key state is consumed,
+/// so a call that reports `E2EE_ERR_BUFFER_TOO_SMALL` may be retried with a
+/// larger buffer and produces the same bytes. On that failure `*out_len`
+/// receives the required length, nothing is written and the caller's buffer is
+/// wiped.
+///
+/// # Safety
+///
+/// `out` must point to `out_cap` writable bytes and `out_len` must be a
+/// valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_signal_state_export(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let mut blob = signal_handle::export_state(handle)?;
+        let required = blob.len();
+        if out_cap < required {
+            *out_len = required;
+            aead::wipe(&mut blob[..]);
+            aead::wipe(slice::from_raw_parts_mut(out, out_cap));
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out, out_cap)[..required].copy_from_slice(&blob);
+        aead::wipe(&mut blob[..]);
+        *out_len = required;
+        Ok(())
+    })
+}
+
+/// Writes the identity public key and the device id carried by a pre-key
+/// bundle blob.
+///
+/// The blob is decoded and validated exactly as it is for session initiation,
+/// so a caller can bind the bundled identity to the identity an authenticated
+/// directory entry published before spending any key material. A malformed
+/// blob returns `E2EE_ERR_SIGNAL_INVALID_BUNDLE`. On every failure nothing is
+/// written, `*out_len` is 0 and `*out_device_id` is 0.
+///
+/// # Safety
+///
+/// `bundle` must point to `bundle_len` readable bytes, `out` must point to
+/// `out_cap` writable bytes and `out_len` and `out_device_id` must be valid
+/// writable pointers.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_signal_bundle_identity(
+    bundle: *const u8,
+    bundle_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_device_id: *mut u8,
+) -> i32 {
+    if out.is_null() || out_len.is_null() || out_device_id.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        *out_device_id = 0;
+        let bundle = borrow(bundle, bundle_len)?;
+        let (identity, device_id) = signal_handle::bundle_identity(bundle)?;
+        if out_cap < identity.len() {
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out, out_cap)[..identity.len()].copy_from_slice(&identity);
+        *out_len = identity.len();
+        *out_device_id = device_id;
+        Ok(())
+    })
+}
+
 /// Decrypts a Signal message received from a remote device.
 ///
 /// `kind` must be `1` (PreKey) or `2` (Whisper); any other value returns
@@ -955,6 +1119,672 @@ pub unsafe extern "C" fn e2ee_core_signal_open(
         let written = plaintext.len();
         aead::wipe(&mut plaintext[..]);
         *out_len = written;
+        Ok(())
+    })
+}
+
+// ---------------------------------------------------------------------------
+// MLS (RFC 9420) groups (native only).
+//
+// A device is addressed by an opaque integer handle whose state lives in
+// `crate::mls_handle`. The boundary only marshals arguments and copies
+// results: every TreeKEM, HPKE, AEAD, key schedule and signature operation is
+// performed by OpenMLS inside `crate::mls`. No entry point exports a private
+// key, a group secret or an exporter secret, and no failure can fall back to
+// plaintext.
+//
+// Capacity contract: an operation whose result cannot be produced twice
+// (`group_join`, `add_member`, `remove_member`, `receive`) checks the caller's
+// capacity *before* it touches any state, so `E2EE_ERR_BUFFER_TOO_SMALL`
+// never consumes a message or a commit. The required capacities are reported
+// by `e2ee_core_mls_limits`.
+// ---------------------------------------------------------------------------
+
+/// Writes the boundary limits a caller must respect.
+///
+/// # Safety
+///
+/// Every pointer must be a valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_limits(
+    out_max_plaintext: *mut usize,
+    out_max_control: *mut usize,
+    out_max_group_id: *mut usize,
+    out_max_identity: *mut usize,
+) -> i32 {
+    if out_max_plaintext.is_null()
+        || out_max_control.is_null()
+        || out_max_group_id.is_null()
+        || out_max_identity.is_null()
+    {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    *out_max_plaintext = mls_handle::MLS_MAX_PLAINTEXT_LEN;
+    *out_max_control = mls_handle::MLS_MAX_CONTROL_LEN;
+    *out_max_group_id = mls_handle::MLS_MAX_GROUP_ID_LEN;
+    *out_max_identity = mls_handle::MLS_MAX_IDENTITY_LEN;
+    E2EE_ERR_OK
+}
+
+/// Creates an MLS device and writes its handle into `out_handle`.
+///
+/// `identity` must be non-empty and at most `MLS_MAX_IDENTITY_LEN` bytes;
+/// anything else returns `E2EE_ERR_MLS_INVALID_IDENTITY`.
+///
+/// # Safety
+///
+/// When `identity_len > 0`, `identity` must point to `identity_len` readable
+/// bytes, and `out_handle` must be a valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_device_new(
+    identity: *const u8,
+    identity_len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    if out_handle.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_handle = 0;
+        let identity = borrow(identity, identity_len)?;
+        *out_handle = mls_handle::create(identity)?;
+        Ok(())
+    })
+}
+
+/// Creates an MLS device from a snapshot produced by
+/// [`e2ee_core_mls_state_export`].
+///
+/// A malformed, truncated, padded or foreign-version snapshot returns
+/// `E2EE_ERR_MLS_INVALID_STATE` and no device is created.
+///
+/// # Safety
+///
+/// `state` must point to `state_len` readable bytes and `out_handle` must be a
+/// valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_device_create_from_state(
+    state: *const u8,
+    state_len: usize,
+    out_handle: *mut u64,
+) -> i32 {
+    if out_handle.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_handle = 0;
+        let state = borrow(state, state_len)?;
+        *out_handle = mls_handle::create_from_state(state)?;
+        Ok(())
+    })
+}
+
+/// Releases an MLS device handle.
+///
+/// An unknown or already released handle returns `E2EE_ERR_INVALID_HANDLE`.
+///
+/// # Safety
+///
+/// The caller must not release a handle while another call is still using it.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_device_release(handle: u64) -> i32 {
+    guard(|| mls_handle::release(handle))
+}
+
+/// Encodes the whole device state of `handle` into `out`.
+///
+/// The bytes contain the MLS signature private key, every group secret and
+/// every KeyPackage private record. The caller owns them, must place them in
+/// protected storage and must never log them.
+///
+/// Exporting is a pure read, so a call that reports
+/// `E2EE_ERR_BUFFER_TOO_SMALL` may be retried with a larger buffer and
+/// produces the same bytes. On that failure `*out_len` receives the required
+/// length and the caller's buffer is wiped.
+///
+/// # Safety
+///
+/// `out` must point to `out_cap` writable bytes and `out_len` must be a valid
+/// writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_state_export(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let mut blob = mls_handle::export_state(handle)?;
+        let required = blob.len();
+        if out_cap < required {
+            *out_len = required;
+            aead::wipe(&mut blob[..]);
+            aead::wipe(slice::from_raw_parts_mut(out, out_cap));
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out, out_cap)[..required].copy_from_slice(&blob);
+        aead::wipe(&mut blob[..]);
+        *out_len = required;
+        Ok(())
+    })
+}
+
+/// Writes the MLS signature public key of `handle` into `out`.
+///
+/// # Safety
+///
+/// `out` must point to `out_cap` writable bytes and `out_len` must be a valid
+/// writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_signature_public_key(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let key = mls_handle::signature_public_key(handle)?;
+        if out_cap < key.len() {
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out, out_cap)[..key.len()].copy_from_slice(&key);
+        *out_len = key.len();
+        Ok(())
+    })
+}
+
+/// Generates a fresh KeyPackage for `handle` and writes it into `out`.
+///
+/// Generating stores the private init key of the new KeyPackage. A call that
+/// reports `E2EE_ERR_BUFFER_TOO_SMALL` writes the required length into
+/// `*out_len`; the retry generates a *fresh* KeyPackage, and the caller must
+/// publish the one it actually received.
+///
+/// # Safety
+///
+/// `out` must point to `out_cap` writable bytes and `out_len` must be a valid
+/// writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_key_package_generate(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let blob = mls_handle::key_package_generate(handle)?;
+        let required = blob.len();
+        if out_cap < required {
+            *out_len = required;
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out, out_cap)[..required].copy_from_slice(&blob);
+        *out_len = required;
+        Ok(())
+    })
+}
+
+/// Writes the identity and the signature public key an unvalidated KeyPackage
+/// claims.
+///
+/// Nothing is verified: the caller uses this to bind a KeyPackage to an
+/// authenticated directory entry before spending key material on it. On every
+/// failure nothing is written and both lengths are 0.
+///
+/// # Safety
+///
+/// `key_package` must point to `key_package_len` readable bytes, both output
+/// buffers must point to their stated capacity, and both length pointers must
+/// be valid writable pointers.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_key_package_identity(
+    key_package: *const u8,
+    key_package_len: usize,
+    out_identity: *mut u8,
+    out_identity_cap: usize,
+    out_identity_len: *mut usize,
+    out_signature_key: *mut u8,
+    out_signature_key_cap: usize,
+    out_signature_key_len: *mut usize,
+) -> i32 {
+    if out_identity.is_null()
+        || out_identity_len.is_null()
+        || out_signature_key.is_null()
+        || out_signature_key_len.is_null()
+    {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_identity_len = 0;
+        *out_signature_key_len = 0;
+        let key_package = borrow(key_package, key_package_len)?;
+        let (identity, signature_key) = mls_handle::key_package_identity(key_package)?;
+        if out_identity_cap < identity.len() || out_signature_key_cap < signature_key.len() {
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out_identity, out_identity_cap)[..identity.len()]
+            .copy_from_slice(&identity);
+        slice::from_raw_parts_mut(out_signature_key, out_signature_key_cap)[..signature_key.len()]
+            .copy_from_slice(&signature_key);
+        *out_identity_len = identity.len();
+        *out_signature_key_len = signature_key.len();
+        Ok(())
+    })
+}
+
+/// Creates a group with this device as the only member, at epoch 0.
+///
+/// # Safety
+///
+/// `group_id` must point to `group_id_len` readable bytes.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_group_create(
+    handle: u64,
+    group_id: *const u8,
+    group_id_len: usize,
+) -> i32 {
+    guard(|| {
+        let group_id = borrow(group_id, group_id_len)?;
+        mls_handle::group_create(handle, group_id)
+    })
+}
+
+/// Joins a group from a Welcome message and writes the group id it carries.
+///
+/// `out_cap` must be at least `MLS_MAX_GROUP_ID_LEN`. Joining stores group
+/// state and cannot be repeated, so a smaller buffer is rejected before
+/// anything is joined.
+///
+/// # Safety
+///
+/// `welcome` must point to `welcome_len` readable bytes, `out` must point to
+/// `out_cap` writable bytes and `out_len` must be a valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_group_join(
+    handle: u64,
+    welcome: *const u8,
+    welcome_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        if out_cap < mls_handle::MLS_MAX_GROUP_ID_LEN {
+            *out_len = mls_handle::MLS_MAX_GROUP_ID_LEN;
+            return Err(Error::BufferTooSmall);
+        }
+        let welcome = borrow(welcome, welcome_len)?;
+        let group_id = mls_handle::group_join(handle, welcome)?;
+        slice::from_raw_parts_mut(out, out_cap)[..group_id.len()].copy_from_slice(&group_id);
+        *out_len = group_id.len();
+        Ok(())
+    })
+}
+
+/// Adds a member from its KeyPackage and writes the Commit and the Welcome.
+///
+/// Both output capacities must be at least `MLS_MAX_CONTROL_LEN`. Adding a
+/// member advances the epoch and cannot be repeated, so a smaller buffer is
+/// rejected before anything is committed.
+///
+/// # Safety
+///
+/// Every non-null pointer must point to the stated number of readable (input)
+/// or writable (output) bytes.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_add_member(
+    handle: u64,
+    group_id: *const u8,
+    group_id_len: usize,
+    key_package: *const u8,
+    key_package_len: usize,
+    out_commit: *mut u8,
+    out_commit_cap: usize,
+    out_commit_len: *mut usize,
+    out_welcome: *mut u8,
+    out_welcome_cap: usize,
+    out_welcome_len: *mut usize,
+) -> i32 {
+    if out_commit.is_null()
+        || out_commit_len.is_null()
+        || out_welcome.is_null()
+        || out_welcome_len.is_null()
+    {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_commit_len = 0;
+        *out_welcome_len = 0;
+        if out_commit_cap < mls_handle::MLS_MAX_CONTROL_LEN
+            || out_welcome_cap < mls_handle::MLS_MAX_CONTROL_LEN
+        {
+            *out_commit_len = mls_handle::MLS_MAX_CONTROL_LEN;
+            *out_welcome_len = mls_handle::MLS_MAX_CONTROL_LEN;
+            return Err(Error::BufferTooSmall);
+        }
+        let group_id = borrow(group_id, group_id_len)?;
+        let key_package = borrow(key_package, key_package_len)?;
+        let (commit, welcome) = mls_handle::add_member(handle, group_id, key_package)?;
+        slice::from_raw_parts_mut(out_commit, out_commit_cap)[..commit.len()]
+            .copy_from_slice(&commit);
+        slice::from_raw_parts_mut(out_welcome, out_welcome_cap)[..welcome.len()]
+            .copy_from_slice(&welcome);
+        *out_commit_len = commit.len();
+        *out_welcome_len = welcome.len();
+        Ok(())
+    })
+}
+
+/// Removes the member with the given identity and writes the Commit.
+///
+/// `out_cap` must be at least `MLS_MAX_CONTROL_LEN`; a smaller buffer is
+/// rejected before anything is committed.
+///
+/// # Safety
+///
+/// Every non-null pointer must point to the stated number of readable (input)
+/// or writable (output) bytes.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_remove_member(
+    handle: u64,
+    group_id: *const u8,
+    group_id_len: usize,
+    identity: *const u8,
+    identity_len: usize,
+    out_commit: *mut u8,
+    out_commit_cap: usize,
+    out_commit_len: *mut usize,
+) -> i32 {
+    if out_commit.is_null() || out_commit_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_commit_len = 0;
+        if out_commit_cap < mls_handle::MLS_MAX_CONTROL_LEN {
+            *out_commit_len = mls_handle::MLS_MAX_CONTROL_LEN;
+            return Err(Error::BufferTooSmall);
+        }
+        let group_id = borrow(group_id, group_id_len)?;
+        let identity = borrow(identity, identity_len)?;
+        let commit = mls_handle::remove_member(handle, group_id, identity)?;
+        slice::from_raw_parts_mut(out_commit, out_commit_cap)[..commit.len()]
+            .copy_from_slice(&commit);
+        *out_commit_len = commit.len();
+        Ok(())
+    })
+}
+
+/// Encrypts `plaintext` in the group's current epoch.
+///
+/// `plaintext_len` must not exceed `MLS_MAX_PLAINTEXT_LEN`; a longer plaintext
+/// is rejected before any state is touched.
+///
+/// A call that reports `E2EE_ERR_BUFFER_TOO_SMALL` has already advanced the
+/// sender state, so the retry produces a *fresh* ciphertext that must be the
+/// one actually sent.
+///
+/// # Safety
+///
+/// Every non-null pointer must point to the stated number of readable (input)
+/// or writable (output) bytes.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_seal(
+    handle: u64,
+    group_id: *const u8,
+    group_id_len: usize,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let group_id = borrow(group_id, group_id_len)?;
+        let plaintext = borrow(plaintext, plaintext_len)?;
+        if plaintext.len() > mls_handle::MLS_MAX_PLAINTEXT_LEN {
+            return Err(Error::MlsLimitExceeded);
+        }
+        let ciphertext = mls_handle::seal(handle, group_id, plaintext)?;
+        let required = ciphertext.len();
+        if out_cap < required {
+            *out_len = required;
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out, out_cap)[..required].copy_from_slice(&ciphertext);
+        *out_len = required;
+        Ok(())
+    })
+}
+
+/// Verifies and processes an incoming MLS message.
+///
+/// On success `*out_kind` is `1` for an application message, with the
+/// plaintext written into `out`, or `2` for a Commit that was verified,
+/// applied and merged, with the new epoch written into `*out_epoch`.
+///
+/// `out_cap` must be at least `MLS_MAX_PLAINTEXT_LEN`. Receiving consumes the
+/// message key and cannot be repeated, so a smaller buffer is rejected before
+/// anything is processed: the same message can then be retried once a large
+/// enough buffer is supplied.
+///
+/// On every failure the whole output buffer is wiped, `*out_len` is 0,
+/// `*out_kind` is 0 and `*out_epoch` is 0.
+///
+/// # Safety
+///
+/// Every non-null pointer must point to the stated number of readable (input)
+/// or writable (output) bytes.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_receive(
+    handle: u64,
+    group_id: *const u8,
+    group_id_len: usize,
+    message: *const u8,
+    message_len: usize,
+    out_kind: *mut u8,
+    out_epoch: *mut u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() || out_kind.is_null() || out_epoch.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        *out_kind = 0;
+        *out_epoch = 0;
+        // Wipe the caller's buffer up front so every failure path, including a
+        // panic caught by `guard`, leaves no plaintext behind.
+        aead::wipe(slice::from_raw_parts_mut(out, out_cap));
+        if out_cap < mls_handle::MLS_MAX_PLAINTEXT_LEN {
+            *out_len = mls_handle::MLS_MAX_PLAINTEXT_LEN;
+            return Err(Error::BufferTooSmall);
+        }
+        let group_id = borrow(group_id, group_id_len)?;
+        let message = borrow(message, message_len)?;
+        match mls_handle::receive(handle, group_id, message)? {
+            mls_handle::Received::Application(mut plaintext) => {
+                let written = plaintext.len();
+                slice::from_raw_parts_mut(out, out_cap)[..written].copy_from_slice(&plaintext);
+                aead::wipe(&mut plaintext[..]);
+                *out_len = written;
+                *out_kind = 1;
+            }
+            mls_handle::Received::Commit { epoch } => {
+                *out_kind = 2;
+                *out_epoch = epoch;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Writes the current epoch of the local group state into `out_epoch`.
+///
+/// # Safety
+///
+/// `group_id` must point to `group_id_len` readable bytes and `out_epoch`
+/// must be a valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_epoch(
+    handle: u64,
+    group_id: *const u8,
+    group_id_len: usize,
+    out_epoch: *mut u64,
+) -> i32 {
+    if out_epoch.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_epoch = 0;
+        let group_id = borrow(group_id, group_id_len)?;
+        *out_epoch = mls_handle::epoch(handle, group_id)?;
+        Ok(())
+    })
+}
+
+/// Writes the number of members currently in the group into `out_count`.
+///
+/// # Safety
+///
+/// `group_id` must point to `group_id_len` readable bytes and `out_count`
+/// must be a valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_member_count(
+    handle: u64,
+    group_id: *const u8,
+    group_id_len: usize,
+    out_count: *mut usize,
+) -> i32 {
+    if out_count.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_count = 0;
+        let group_id = borrow(group_id, group_id_len)?;
+        *out_count = mls_handle::member_count(handle, group_id)?;
+        Ok(())
+    })
+}
+
+/// Writes the credential identities of the members currently in the group into
+/// `out`.
+///
+/// Encoding: a big-endian `u32` count, then for every identity a big-endian
+/// `u32` length followed by that many bytes. The identities are sorted.
+///
+/// Reading is a pure read, so a call that reports
+/// `E2EE_ERR_BUFFER_TOO_SMALL` may be retried with a larger buffer and
+/// produces the same bytes. On that failure `*out_len` receives the required
+/// length. The bytes are membership metadata every member already sees; they
+/// carry no key material.
+///
+/// # Safety
+///
+/// `group_id` must point to `group_id_len` readable bytes, `out` must point
+/// to `out_cap` writable bytes and `out_len` must be a valid writable
+/// pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_member_identities(
+    handle: u64,
+    group_id: *const u8,
+    group_id_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let group_id = borrow(group_id, group_id_len)?;
+        let encoded = mls_handle::member_identities(handle, group_id)?;
+        let required = encoded.len();
+        if out_cap < required {
+            *out_len = required;
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out, out_cap)[..required].copy_from_slice(&encoded);
+        *out_len = required;
+        Ok(())
+    })
+}
+
+/// Writes the ids of the groups `handle` currently holds state for into
+/// `out`.
+///
+/// Encoding: a big-endian `u32` count, then for every group id a big-endian
+/// `u32` length followed by that many bytes. The ids are sorted.
+///
+/// Reading is a pure read, so a call that reports
+/// `E2EE_ERR_BUFFER_TOO_SMALL` may be retried with a larger buffer and
+/// produces the same bytes. On that failure `*out_len` receives the required
+/// length. The bytes carry no key material.
+///
+/// # Safety
+///
+/// `out` must point to `out_cap` writable bytes and `out_len` must be a
+/// valid writable pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn e2ee_core_mls_group_ids(
+    handle: u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return E2EE_ERR_NULL_POINTER;
+    }
+    guard(|| {
+        *out_len = 0;
+        let encoded = mls_handle::group_ids(handle)?;
+        let required = encoded.len();
+        if out_cap < required {
+            *out_len = required;
+            return Err(Error::BufferTooSmall);
+        }
+        slice::from_raw_parts_mut(out, out_cap)[..required].copy_from_slice(&encoded);
+        *out_len = required;
         Ok(())
     })
 }

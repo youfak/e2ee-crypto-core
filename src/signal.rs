@@ -42,11 +42,13 @@ use std::time::SystemTime;
 
 use libsignal_protocol::{
     initiate_session, kem, message_decrypt, message_encrypt, CiphertextMessage, DeviceId,
-    GenericSignedPreKey, IdentityKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore,
-    KeyPair, KyberPreKeyId, KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, PreKeyId,
-    PreKeyRecord, PreKeySignalMessage, PreKeyStore, ProtocolAddress, PublicKey, SignalMessage,
-    SignalProtocolError, SignedPreKeyId, SignedPreKeyRecord, SignedPreKeyStore, Timestamp,
+    GenericSignedPreKey, IdentityKey, IdentityKeyPair, IdentityKeyStore, KeyPair, KyberPreKeyId,
+    KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, PreKeyId, PreKeyRecord, PreKeySignalMessage,
+    PreKeyStore, ProtocolAddress, PublicKey, SessionStore, SignalMessage, SignalProtocolError,
+    SignedPreKeyId, SignedPreKeyRecord, SignedPreKeyStore, Timestamp,
 };
+
+use crate::signal_store::PersistentProtocolStore;
 use rand::{CryptoRng, RngCore};
 
 /// Kind of a Signal wire message.
@@ -91,6 +93,9 @@ pub enum SignalError {
     DecryptionFailed,
     /// Any other libsignal protocol failure, without detail.
     ProtocolFailure,
+    /// A persisted state blob is malformed, of another version, or bound to
+    /// another account or device.
+    InvalidState,
 }
 
 impl fmt::Display for SignalError {
@@ -107,6 +112,7 @@ impl fmt::Display for SignalError {
             SignalError::InvalidMessage => "malformed signal message",
             SignalError::DecryptionFailed => "signal message could not be decrypted",
             SignalError::ProtocolFailure => "signal protocol operation failed",
+            SignalError::InvalidState => "malformed or foreign signal state blob",
         })
     }
 }
@@ -309,7 +315,7 @@ impl SealedSignalMessage {
 pub struct SignalDevice {
     address: ProtocolAddress,
     registration_id: u32,
-    store: InMemSignalProtocolStore,
+    store: PersistentProtocolStore,
 }
 
 impl SignalDevice {
@@ -324,8 +330,7 @@ impl SignalDevice {
     ) -> Result<Self, SignalError> {
         let address = protocol_address(account_id, device_id)?;
         let identity = IdentityKeyPair::generate(&mut ProtocolCsprng);
-        let store =
-            InMemSignalProtocolStore::new(identity, registration_id).map_err(map_protocol_error)?;
+        let store = PersistentProtocolStore::new(identity, registration_id);
         Ok(Self {
             address,
             registration_id,
@@ -344,8 +349,7 @@ impl SignalDevice {
         let address = protocol_address(account_id, device_id)?;
         let identity = IdentityKeyPair::try_from(identity_key_pair)
             .map_err(|_| SignalError::InvalidIdentityKey)?;
-        let store =
-            InMemSignalProtocolStore::new(identity, registration_id).map_err(map_protocol_error)?;
+        let store = PersistentProtocolStore::new(identity, registration_id);
         Ok(Self {
             address,
             registration_id,
@@ -353,14 +357,62 @@ impl SignalDevice {
         })
     }
 
+    /// Recreates a device from a blob produced by [`Self::export_state`].
+    ///
+    /// The blob carries the identity key pair, the registration id, every
+    /// session, every pre-key record, the identities of the peers and the
+    /// Kyber base-key replay gate, so a restored device continues a
+    /// conversation exactly where it stopped.
+    ///
+    /// A blob bound to another account or another device is refused, as is a
+    /// blob of another version, a truncated blob and a blob with trailing
+    /// bytes.
+    pub fn from_state(
+        account_id: &str,
+        device_id: u32,
+        state: &[u8],
+    ) -> Result<Self, SignalError> {
+        let address = protocol_address(account_id, device_id)?;
+        let store = PersistentProtocolStore::decode(account_id, device_id, state)?;
+        let registration_id = store.identity_store.registration_id();
+        Ok(Self {
+            address,
+            registration_id,
+            store,
+        })
+    }
+
+    /// Encodes the whole protocol state of this device into one blob.
+    ///
+    /// The result contains the identity private key, every session secret and
+    /// every pre-key private record. The caller must place it in protected
+    /// storage, must never log it and must never send it anywhere.
+    pub fn export_state(&self) -> Result<Vec<u8>, SignalError> {
+        self.store
+            .encode(self.address.name(), u32::from(u8::from(self.address.device_id())))
+    }
+
     /// The device's protocol address (account id and device id).
     pub fn address(&self) -> &ProtocolAddress {
         &self.address
     }
 
+    /// Reports whether a session with `remote_address` already exists.
+    ///
+    /// The query only reads the session store. It never initiates a session,
+    /// never archives an existing one and never advances a ratchet, so a
+    /// caller may ask before deciding whether a pre-key bundle is needed
+    /// without consuming any key material.
+    pub fn has_session(&self, remote_address: &ProtocolAddress) -> Result<bool, SignalError> {
+        let record = block_on(self.store.session_store.load_session(remote_address))
+            .map_err(map_protocol_error)?;
+        Ok(record.is_some())
+    }
+
     /// Serialized public Signal identity key. Safe to hand to a peer or server.
     pub fn identity_public_key(&self) -> Result<Vec<u8>, SignalError> {
-        let identity = block_on(self.store.get_identity_key_pair()).map_err(map_protocol_error)?;
+        let identity = block_on(self.store.identity_store.get_identity_key_pair())
+            .map_err(map_protocol_error)?;
         Ok(identity.identity_key().serialize().to_vec())
     }
 
@@ -369,7 +421,8 @@ impl SignalDevice {
     /// This is secret material: the caller must pass it straight into protected
     /// storage and never log it or send it anywhere.
     pub fn serialize_identity_key_pair(&self) -> Result<Vec<u8>, SignalError> {
-        let identity = block_on(self.store.get_identity_key_pair()).map_err(map_protocol_error)?;
+        let identity = block_on(self.store.identity_store.get_identity_key_pair())
+            .map_err(map_protocol_error)?;
         Ok(identity.serialize().to_vec())
     }
 
@@ -387,7 +440,8 @@ impl SignalDevice {
         kyber_pre_key_id: u32,
     ) -> Result<ExportedPreKeyBundle, SignalError> {
         let timestamp = Timestamp::try_from(now).map_err(|_| SignalError::InvalidTimestamp)?;
-        let identity = block_on(self.store.get_identity_key_pair()).map_err(map_protocol_error)?;
+        let identity = block_on(self.store.identity_store.get_identity_key_pair())
+            .map_err(map_protocol_error)?;
         let signing_key = identity.private_key();
 
         let pre_key = KeyPair::generate(&mut ProtocolCsprng);
@@ -421,16 +475,18 @@ impl SignalDevice {
 
         block_on(
             self.store
+                .pre_key_store
                 .save_pre_key(PreKeyId::from(pre_key_id), &pre_key_record),
         )
         .map_err(map_protocol_error)?;
-        block_on(self.store.save_signed_pre_key(
+        block_on(self.store.signed_pre_key_store.save_signed_pre_key(
             SignedPreKeyId::from(signed_pre_key_id),
             &signed_pre_key_record,
         ))
         .map_err(map_protocol_error)?;
         block_on(
             self.store
+                .kyber_pre_key_store
                 .save_kyber_pre_key(KyberPreKeyId::from(kyber_pre_key_id), &kyber_pre_key_record),
         )
         .map_err(map_protocol_error)?;

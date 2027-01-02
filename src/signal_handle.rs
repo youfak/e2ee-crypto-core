@@ -92,6 +92,7 @@ pub(crate) fn map_signal_error(err: SignalError) -> Error {
         SignalError::InvalidMessage => Error::SignalInvalidMessage,
         SignalError::DecryptionFailed => Error::SignalDecryptionFailed,
         SignalError::ProtocolFailure => Error::SignalProtocolFailure,
+        SignalError::InvalidState => Error::SignalInvalidState,
     }
 }
 
@@ -148,6 +149,36 @@ pub(crate) fn create(account: &str, device_id: u32) -> Result<u64, Error> {
     insert(device)
 }
 
+/// Recreates a device from a state blob produced by [`export_state`].
+///
+/// The blob carries the identity key pair, the registration id, every session,
+/// every pre-key record, the identities of the peers and the Kyber base-key
+/// replay gate. A blob bound to another account or device, of another version,
+/// truncated or carrying trailing bytes is refused.
+pub(crate) fn create_from_state(
+    account: &str,
+    device_id: u32,
+    state: &[u8],
+) -> Result<u64, Error> {
+    if account.is_empty() {
+        return Err(Error::SignalInvalidAddress);
+    }
+    if !(1..=127).contains(&device_id) {
+        return Err(Error::SignalInvalidAddress);
+    }
+    let device = SignalDevice::from_state(account, device_id, state).map_err(map_signal_error)?;
+    insert(device)
+}
+
+/// Encodes the whole protocol state of `handle` into one blob.
+///
+/// The result contains the identity private key, every session secret and
+/// every pre-key private record. The caller must place it in protected
+/// storage, must never log it and must never send it anywhere.
+pub(crate) fn export_state(handle: u64) -> Result<Vec<u8>, Error> {
+    with_device(handle, |device| device.export_state().map_err(map_signal_error))
+}
+
 /// Releases a device handle. The device and its in-memory stores are dropped
 /// while the registry write lock is still held.
 pub(crate) fn release(handle: u64) -> Result<(), Error> {
@@ -199,6 +230,31 @@ pub(crate) fn initiate_session(
             .initiate_session(&remote, &bundle, now)
             .map_err(map_signal_error)
     })
+}
+
+/// Reports whether a session with the remote address already exists.
+///
+/// The call reads session state only: it never initiates a session, never
+/// archives an existing one and never advances a ratchet.
+pub(crate) fn session_exists(
+    handle: u64,
+    remote_account: &str,
+    remote_device_id: u32,
+) -> Result<bool, Error> {
+    with_device(handle, |device| {
+        let remote = remote_address(remote_account, remote_device_id)?;
+        device.has_session(&remote).map_err(map_signal_error)
+    })
+}
+
+/// Returns the identity public key and the device id carried by a bundle blob.
+///
+/// The blob is decoded and validated exactly as it is for session initiation,
+/// so a caller can bind the bundled identity to the identity an authenticated
+/// directory entry published before spending any key material.
+pub(crate) fn bundle_identity(bundle_bytes: &[u8]) -> Result<(Vec<u8>, u8), Error> {
+    let bundle = decode_bundle(bundle_bytes)?;
+    Ok((bundle.identity_key, bundle.device_id))
 }
 
 pub(crate) fn seal(

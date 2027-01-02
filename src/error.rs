@@ -59,6 +59,36 @@ pub const E2EE_ERR_SIGNAL_DECRYPTION_FAILED: i32 = -23;
 pub const E2EE_ERR_SIGNAL_PROTOCOL_FAILURE: i32 = -24;
 /// A timestamp is negative or outside the representable range.
 pub const E2EE_ERR_SIGNAL_INVALID_TIMESTAMP: i32 = -25;
+/// A persisted Signal state blob is malformed, of another version, or bound to
+/// another account or device.
+pub const E2EE_ERR_SIGNAL_INVALID_STATE: i32 = -26;
+/// An MLS device identity is empty or longer than the boundary limit.
+pub const E2EE_ERR_MLS_INVALID_IDENTITY: i32 = -27;
+/// An MLS group id is empty or longer than the boundary limit.
+pub const E2EE_ERR_MLS_INVALID_GROUP_ID: i32 = -28;
+/// No MLS group state exists for the given group id.
+pub const E2EE_ERR_MLS_GROUP_NOT_FOUND: i32 = -29;
+/// MLS group state already exists for the given group id.
+pub const E2EE_ERR_MLS_GROUP_EXISTS: i32 = -30;
+/// An MLS Welcome could not be validated or matched to a KeyPackage held by
+/// this device.
+pub const E2EE_ERR_MLS_INVALID_WELCOME: i32 = -31;
+/// No MLS member with the given identity is in the group.
+pub const E2EE_ERR_MLS_MEMBER_NOT_FOUND: i32 = -32;
+/// Incoming bytes are not a well-formed MLS message.
+pub const E2EE_ERR_MLS_INVALID_MESSAGE: i32 = -33;
+/// An MLS message was rejected: failed authentication, wrong group, wrong
+/// epoch, forged or tampered ciphertext, or a replay.
+pub const E2EE_ERR_MLS_MESSAGE_REJECTED: i32 = -34;
+/// The MLS message kind is not handled by this boundary.
+pub const E2EE_ERR_MLS_UNSUPPORTED_MESSAGE: i32 = -35;
+/// Any other MLS protocol operation failed, without detail.
+pub const E2EE_ERR_MLS_PROTOCOL_FAILURE: i32 = -36;
+/// A persisted MLS device snapshot is malformed, of another version, or does
+/// not contain the state it claims to contain.
+pub const E2EE_ERR_MLS_INVALID_STATE: i32 = -37;
+/// An MLS input or output exceeds a documented boundary limit.
+pub const E2EE_ERR_MLS_LIMIT_EXCEEDED: i32 = -38;
 
 /// Error type of the safe Rust API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +118,19 @@ pub enum Error {
     SignalDecryptionFailed,
     SignalProtocolFailure,
     SignalInvalidTimestamp,
+    SignalInvalidState,
+    MlsInvalidIdentity,
+    MlsInvalidGroupId,
+    MlsGroupNotFound,
+    MlsGroupExists,
+    MlsInvalidWelcome,
+    MlsMemberNotFound,
+    MlsInvalidMessage,
+    MlsMessageRejected,
+    MlsUnsupportedMessage,
+    MlsProtocolFailure,
+    MlsInvalidState,
+    MlsLimitExceeded,
 }
 
 impl Error {
@@ -119,6 +162,19 @@ impl Error {
             Error::SignalDecryptionFailed => E2EE_ERR_SIGNAL_DECRYPTION_FAILED,
             Error::SignalProtocolFailure => E2EE_ERR_SIGNAL_PROTOCOL_FAILURE,
             Error::SignalInvalidTimestamp => E2EE_ERR_SIGNAL_INVALID_TIMESTAMP,
+            Error::SignalInvalidState => E2EE_ERR_SIGNAL_INVALID_STATE,
+            Error::MlsInvalidIdentity => E2EE_ERR_MLS_INVALID_IDENTITY,
+            Error::MlsInvalidGroupId => E2EE_ERR_MLS_INVALID_GROUP_ID,
+            Error::MlsGroupNotFound => E2EE_ERR_MLS_GROUP_NOT_FOUND,
+            Error::MlsGroupExists => E2EE_ERR_MLS_GROUP_EXISTS,
+            Error::MlsInvalidWelcome => E2EE_ERR_MLS_INVALID_WELCOME,
+            Error::MlsMemberNotFound => E2EE_ERR_MLS_MEMBER_NOT_FOUND,
+            Error::MlsInvalidMessage => E2EE_ERR_MLS_INVALID_MESSAGE,
+            Error::MlsMessageRejected => E2EE_ERR_MLS_MESSAGE_REJECTED,
+            Error::MlsUnsupportedMessage => E2EE_ERR_MLS_UNSUPPORTED_MESSAGE,
+            Error::MlsProtocolFailure => E2EE_ERR_MLS_PROTOCOL_FAILURE,
+            Error::MlsInvalidState => E2EE_ERR_MLS_INVALID_STATE,
+            Error::MlsLimitExceeded => E2EE_ERR_MLS_LIMIT_EXCEEDED,
         }
     }
 }
@@ -152,6 +208,19 @@ impl fmt::Display for Error {
             Error::SignalDecryptionFailed => f.write_str("signal decryption failed"),
             Error::SignalProtocolFailure => f.write_str("signal protocol failure"),
             Error::SignalInvalidTimestamp => f.write_str("invalid signal timestamp"),
+            Error::SignalInvalidState => f.write_str("invalid signal state blob"),
+            Error::MlsInvalidIdentity => f.write_str("invalid mls device identity"),
+            Error::MlsInvalidGroupId => f.write_str("invalid mls group id"),
+            Error::MlsGroupNotFound => f.write_str("mls group not found"),
+            Error::MlsGroupExists => f.write_str("mls group already exists"),
+            Error::MlsInvalidWelcome => f.write_str("invalid mls welcome"),
+            Error::MlsMemberNotFound => f.write_str("mls member not found"),
+            Error::MlsInvalidMessage => f.write_str("invalid mls message"),
+            Error::MlsMessageRejected => f.write_str("mls message rejected"),
+            Error::MlsUnsupportedMessage => f.write_str("unsupported mls message kind"),
+            Error::MlsProtocolFailure => f.write_str("mls protocol failure"),
+            Error::MlsInvalidState => f.write_str("invalid mls device state"),
+            Error::MlsLimitExceeded => f.write_str("mls boundary limit exceeded"),
         }
     }
 }

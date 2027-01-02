@@ -6,16 +6,16 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use e2ee_crypto_core::error::{
-    E2EE_ERR_BUFFER_TOO_SMALL, E2EE_ERR_INVALID_HANDLE, E2EE_ERR_OK,
+    E2EE_ERR_BUFFER_TOO_SMALL, E2EE_ERR_INVALID_HANDLE, E2EE_ERR_NULL_POINTER, E2EE_ERR_OK,
     E2EE_ERR_SIGNAL_DECRYPTION_FAILED, E2EE_ERR_SIGNAL_INVALID_ADDRESS,
     E2EE_ERR_SIGNAL_INVALID_BUNDLE, E2EE_ERR_SIGNAL_INVALID_MESSAGE,
     E2EE_ERR_SIGNAL_INVALID_TIMESTAMP, E2EE_ERR_SIGNAL_SESSION_NOT_FOUND,
 };
 use e2ee_crypto_core::ffi::{
-    e2ee_core_abi_version, e2ee_core_signal_device_new, e2ee_core_signal_device_release,
-    e2ee_core_signal_identity_public_key, e2ee_core_signal_open,
-    e2ee_core_signal_pre_key_bundle_generate, e2ee_core_signal_seal,
-    e2ee_core_signal_session_initiate,
+    e2ee_core_abi_version, e2ee_core_signal_bundle_identity, e2ee_core_signal_device_new,
+    e2ee_core_signal_device_release, e2ee_core_signal_identity_public_key,
+    e2ee_core_signal_open, e2ee_core_signal_pre_key_bundle_generate, e2ee_core_signal_seal,
+    e2ee_core_signal_session_exists, e2ee_core_signal_session_initiate,
 };
 use e2ee_crypto_core::ABI_VERSION;
 
@@ -750,4 +750,140 @@ fn prekey_outer_version_byte_low_nibble_is_not_authenticated() {
         assert_eq!(release(alice), E2EE_ERR_OK);
         assert_eq!(release(bob), E2EE_ERR_OK);
     }
+}
+
+#[test]
+fn session_exists_reports_state_without_consuming_it() {
+    let alice = new_device("alice", 1);
+    let bob = new_device("bob", 1);
+    let bundle = generate_bundle(bob);
+
+    let mut exists = 9u8;
+    // SAFETY: every pointer is valid for its stated length.
+    let status = unsafe {
+        e2ee_core_signal_session_exists(alice, b"bob".as_ptr(), 3, 1, &mut exists)
+    };
+    assert_eq!(status, E2EE_ERR_OK);
+    assert_eq!(exists, 0, "no session exists before an initiation");
+
+    assert_eq!(initiate(alice, "bob", 1, &bundle, NOW_MS), E2EE_ERR_OK);
+
+    let mut exists = 9u8;
+    // SAFETY: every pointer is valid for its stated length.
+    let status = unsafe {
+        e2ee_core_signal_session_exists(alice, b"bob".as_ptr(), 3, 1, &mut exists)
+    };
+    assert_eq!(status, E2EE_ERR_OK);
+    assert_eq!(exists, 1, "the initiator holds a session after initiation");
+
+    // The responder still holds none until it decrypts a message.
+    let mut exists = 9u8;
+    // SAFETY: every pointer is valid for its stated length.
+    let status = unsafe {
+        e2ee_core_signal_session_exists(bob, b"alice".as_ptr(), 5, 1, &mut exists)
+    };
+    assert_eq!(status, E2EE_ERR_OK);
+    assert_eq!(exists, 0);
+
+    // The query consumes nothing: a message sealed after it still opens.
+    let (kind, ciphertext) = seal(alice, "bob", 1, b"after query", NOW_MS).expect("seal");
+    assert_eq!(open(bob, "alice", 1, kind, &ciphertext).expect("open"), b"after query");
+
+    // A null output pointer is refused before anything else happens.
+    // SAFETY: the null pointer is the point of the test.
+    let status = unsafe {
+        e2ee_core_signal_session_exists(alice, b"bob".as_ptr(), 3, 1, std::ptr::null_mut())
+    };
+    assert_eq!(status, E2EE_ERR_NULL_POINTER);
+
+    // An unknown handle is refused and leaves the output untouched.
+    let mut exists = 7u8;
+    // SAFETY: every pointer is valid for its stated length.
+    let status = unsafe {
+        e2ee_core_signal_session_exists(1u64 << 40, b"bob".as_ptr(), 3, 1, &mut exists)
+    };
+    assert_eq!(status, E2EE_ERR_INVALID_HANDLE);
+    assert_eq!(exists, 0, "a refused call must not report a session");
+
+    assert_eq!(release(alice), E2EE_ERR_OK);
+    assert_eq!(release(bob), E2EE_ERR_OK);
+}
+
+#[test]
+fn bundle_identity_reports_the_bundled_identity_key_and_device_id() {
+    let bob = new_device("bob", 1);
+    let bundle = generate_bundle(bob);
+    let bob_identity = identity_public_key(bob).expect("bob identity key");
+
+    let mut out = vec![0u8; 256];
+    let mut out_len = 0usize;
+    let mut device_id = 0u8;
+    // SAFETY: every pointer is valid for its stated length.
+    let status = unsafe {
+        e2ee_core_signal_bundle_identity(
+            bundle.as_ptr(),
+            bundle.len(),
+            out.as_mut_ptr(),
+            out.len(),
+            &mut out_len,
+            &mut device_id,
+        )
+    };
+    assert_eq!(status, E2EE_ERR_OK);
+    out.truncate(out_len);
+    assert_eq!(out, bob_identity, "the bundle must carry the device identity key");
+    assert_eq!(device_id, 1);
+
+    // A buffer that cannot hold the key is refused, and nothing is written.
+    let mut small = [0u8; 1];
+    let mut small_len = 0usize;
+    let mut small_device = 9u8;
+    // SAFETY: every pointer is valid for its stated length.
+    let status = unsafe {
+        e2ee_core_signal_bundle_identity(
+            bundle.as_ptr(),
+            bundle.len(),
+            small.as_mut_ptr(),
+            small.len(),
+            &mut small_len,
+            &mut small_device,
+        )
+    };
+    assert_eq!(status, E2EE_ERR_BUFFER_TOO_SMALL);
+    assert_eq!(small_len, 0);
+
+    // A malformed blob is refused as an invalid bundle.
+    let mut out = vec![0u8; 256];
+    let mut out_len = 0usize;
+    let mut device_id = 0u8;
+    let malformed = b"not a bundle";
+    // SAFETY: every pointer is valid for its stated length.
+    let status = unsafe {
+        e2ee_core_signal_bundle_identity(
+            malformed.as_ptr(),
+            malformed.len(),
+            out.as_mut_ptr(),
+            out.len(),
+            &mut out_len,
+            &mut device_id,
+        )
+    };
+    assert_eq!(status, E2EE_ERR_SIGNAL_INVALID_BUNDLE);
+    assert_eq!(out_len, 0);
+
+    // A null output pointer is refused before anything else happens.
+    // SAFETY: the null pointer is the point of the test.
+    let status = unsafe {
+        e2ee_core_signal_bundle_identity(
+            bundle.as_ptr(),
+            bundle.len(),
+            std::ptr::null_mut(),
+            0,
+            &mut out_len,
+            &mut device_id,
+        )
+    };
+    assert_eq!(status, E2EE_ERR_NULL_POINTER);
+
+    assert_eq!(release(bob), E2EE_ERR_OK);
 }
