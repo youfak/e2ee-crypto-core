@@ -16,6 +16,10 @@
 pub mod aead;
 pub mod attachment;
 pub mod attachment_aad;
+// Streaming attachment container handles for the C ABI. Native only, because
+// the registry needs the standard library synchronisation primitives.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod attachment_stream;
 pub mod ed25519;
 pub mod error;
 pub mod ffi;
