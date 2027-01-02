@@ -18,8 +18,10 @@
 //!   malformed snapshot.
 //! * Native targets only (`#[cfg(not(target_arch = "wasm32"))]`). No wasm32 MLS
 //!   path is provided or verified.
-//! * No C ABI export, no Go binding, no `MLSProvider` integration and no
-//!   OpenIM group mapping. Group IDs and identities are opaque caller bytes.
+//! * The C ABI and the Go binding live outside this module, in
+//!   `crate::mls_handle` and `crate::ffi`. There is no `MLSProvider`
+//!   integration and no OpenIM group mapping here; group IDs and identities
+//!   are opaque caller bytes.
 //! * The ciphersuite is fixed to
 //!   `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`.
 //! * No exporter or group secret is exposed. Errors and `Debug` output never
